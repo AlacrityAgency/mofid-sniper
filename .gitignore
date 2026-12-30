@@ -1,0 +1,12 @@
+/target
+/dist
+/apps/mofid-desktop/node_modules
+/apps/mofid-desktop/dist
+/apps/mofid-desktop/src-tauri/target
+/apps/mofid-desktop/src-tauri/gen
+PROJECT_BRIEF.md
+*.db
+*.db-wal
+*.db-shm
+*.log
+.env

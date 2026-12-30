@@ -1,0 +1,12 @@
+[package]
+name = "mofid-scheduler"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+mofid-core = { path = "../mofid-core" }
+mofid-adapters = { path = "../mofid-adapters" }
+tokio.workspace = true
+serde.workspace = true
+chrono.workspace = true

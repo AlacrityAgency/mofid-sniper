@@ -1,0 +1,216 @@
+@import "tailwindcss";
+@import "@fontsource/vazirmatn/400.css";
+@import "@fontsource/vazirmatn/500.css";
+@import "@fontsource/vazirmatn/600.css";
+@import "@fontsource/vazirmatn/700.css";
+
+:root,
+[data-theme="dark"] {
+  --bg-canvas: #080d16;
+  --bg-mesh-1: rgba(16, 185, 129, 0.16);
+  --bg-mesh-2: rgba(56, 189, 248, 0.13);
+  --bg-mesh-3: rgba(148, 163, 184, 0.08);
+
+  --glass-bg: rgba(19, 27, 42, 0.56);
+  --glass-bg-strong: rgba(23, 33, 52, 0.78);
+  --glass-bg-subtle: rgba(255, 255, 255, 0.045);
+  --glass-border: rgba(255, 255, 255, 0.12);
+  --glass-specular: rgba(255, 255, 255, 0.18);
+  --glass-shadow: 0 18px 48px rgba(0, 0, 0, 0.42), inset 0 1px 0 var(--glass-specular);
+
+  --text-primary: #f4f7fb;
+  --text-secondary: #a8b5c9;
+  --text-muted: #7b8aa1;
+
+  --input-bg: rgba(9, 14, 24, 0.62);
+  --input-border: rgba(255, 255, 255, 0.13);
+
+  --accent-emerald: #10b981;
+  --accent-emerald-soft: rgba(16, 185, 129, 0.16);
+  --accent-sky: #38bdf8;
+  --accent-sky-soft: rgba(56, 189, 248, 0.16);
+  --accent-amber: #f59e0b;
+  --accent-amber-soft: rgba(245, 158, 11, 0.16);
+  --accent-rose: #f43f5e;
+  --accent-rose-soft: rgba(244, 63, 94, 0.16);
+}
+
+[data-theme="light"] {
+  --bg-canvas: #edf2f8;
+  --bg-mesh-1: rgba(16, 185, 129, 0.14);
+  --bg-mesh-2: rgba(14, 165, 233, 0.12);
+  --bg-mesh-3: rgba(255, 255, 255, 0.7);
+
+  --glass-bg: rgba(255, 255, 255, 0.68);
+  --glass-bg-strong: rgba(255, 255, 255, 0.88);
+  --glass-bg-subtle: rgba(15, 23, 42, 0.04);
+  --glass-border: rgba(15, 23, 42, 0.1);
+  --glass-specular: rgba(255, 255, 255, 0.92);
+  --glass-shadow: 0 14px 36px rgba(15, 23, 42, 0.08), inset 0 1px 0 var(--glass-specular);
+
+  --text-primary: #0f172a;
+  --text-secondary: #334155;
+  --text-muted: #64748b;
+
+  --input-bg: rgba(255, 255, 255, 0.82);
+  --input-border: rgba(15, 23, 42, 0.14);
+
+  --accent-emerald: #059669;
+  --accent-emerald-soft: rgba(5, 150, 105, 0.12);
+  --accent-sky: #0284c7;
+  --accent-sky-soft: rgba(2, 132, 199, 0.12);
+  --accent-amber: #d97706;
+  --accent-amber-soft: rgba(217, 119, 6, 0.12);
+  --accent-rose: #e11d48;
+  --accent-rose-soft: rgba(225, 29, 72, 0.12);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  font-family: "Vazirmatn", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  background-color: var(--bg-canvas);
+  color: var(--text-primary);
+  -webkit-font-smoothing: antialiased;
+  overflow: hidden;
+}
+
+button,
+select,
+input[type="checkbox"],
+[role="button"],
+[role="switch"],
+[role="tab"] {
+  cursor: pointer;
+}
+
+button:disabled {
+  cursor: not-allowed;
+  opacity: 0.52;
+}
+
+button:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible {
+  outline: 2px solid var(--accent-emerald);
+  outline-offset: 2px;
+}
+
+.tabular {
+  font-variant-numeric: tabular-nums;
+  direction: ltr;
+  unicode-bidi: isolate;
+}
+
+/* Liquid Glass Ambient Canvas */
+.liquid-canvas {
+  position: relative;
+  height: 100%;
+  width: 100%;
+  background:
+    radial-gradient(ellipse 68% 58% at 88% 8%, var(--bg-mesh-1), transparent 62%),
+    radial-gradient(ellipse 56% 52% at 12% 88%, var(--bg-mesh-2), transparent 60%),
+    radial-gradient(ellipse 42% 40% at 48% 44%, var(--bg-mesh-3), transparent 70%),
+    var(--bg-canvas);
+}
+
+/* Apple Liquid Glass Surface */
+.glass-panel {
+  background: var(--glass-bg);
+  backdrop-filter: blur(26px) saturate(180%);
+  -webkit-backdrop-filter: blur(26px) saturate(180%);
+  border: 1px solid var(--glass-border);
+  box-shadow: var(--glass-shadow);
+}
+
+.glass-strong {
+  background: var(--glass-bg-strong);
+  backdrop-filter: blur(32px) saturate(190%);
+  -webkit-backdrop-filter: blur(32px) saturate(190%);
+  border: 1px solid var(--glass-border);
+  box-shadow: var(--glass-shadow);
+}
+
+.glass-tile {
+  background: var(--glass-bg-subtle);
+  border: 1px solid var(--glass-border);
+  transition: background-color 150ms ease, border-color 150ms ease;
+}
+
+.glass-input {
+  background: var(--input-bg);
+  border: 1px solid var(--input-border);
+  color: var(--text-primary);
+  border-radius: 12px;
+  padding: 9px 12px;
+  font-size: 13.5px;
+  transition: border-color 150ms ease, box-shadow 150ms ease;
+}
+
+.glass-input:focus {
+  border-color: var(--accent-emerald);
+  box-shadow: 0 0 0 3px var(--accent-emerald-soft);
+  outline: none;
+}
+
+/* Apple Segmented Control */
+.segmented-track {
+  background: var(--glass-bg-subtle);
+  border: 1px solid var(--glass-border);
+  border-radius: 14px;
+  padding: 3px;
+  display: inline-flex;
+  gap: 2px;
+}
+
+.segmented-item {
+  border-radius: 10px;
+  padding: 6px 14px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  border: 1px solid transparent;
+  background: transparent;
+  transition: all 160ms ease;
+}
+
+.segmented-item.active {
+  background: var(--glass-bg-strong);
+  color: var(--text-primary);
+  border-color: var(--glass-border);
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.14);
+}
+
+/* Custom thin scrollbars */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.28);
+  border-radius: 999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(148, 163, 184, 0.45);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}

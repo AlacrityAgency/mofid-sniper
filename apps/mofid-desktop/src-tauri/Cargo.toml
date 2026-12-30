@@ -1,0 +1,32 @@
+[package]
+name = "mofid-desktop"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "mofid_desktop_lib"
+crate-type = ["rlib"]
+
+[[bin]]
+name = "mofid-sniper"
+path = "src/main.rs"
+
+[features]
+default = []
+custom-protocol = ["tauri/custom-protocol"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+mofid-core = { path = "../../../crates/mofid-core" }
+mofid-storage = { path = "../../../crates/mofid-storage" }
+mofid-adapters = { path = "../../../crates/mofid-adapters" }
+mofid-scheduler = { path = "../../../crates/mofid-scheduler" }
+tokio.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+chrono.workspace = true
+uuid.workspace = true
