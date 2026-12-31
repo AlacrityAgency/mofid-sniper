@@ -7,20 +7,23 @@ import {
   ShieldCheck,
   Wifi,
 } from "lucide-react";
-import type {
-  AppSettings,
-  HostRttStatus,
-  NtpSyncResult,
-  WarmupMethod,
+import {
+  PANEL_META,
+  type AppSettings,
+  type MofidPanel,
+  type NtpSyncResult,
+  type PanelWarmupConfig,
+  type WarmupMethod,
+  type WarmupStats,
 } from "../types";
 
 interface Props {
   settings: AppSettings;
   ntpStatus: NtpSyncResult | null;
-  hostRtt: HostRttStatus[];
+  warmupStats: WarmupStats[];
   hasPassword: boolean;
   onSyncNtp: (server: string) => Promise<void>;
-  onProbeHosts: (method: WarmupMethod, timeoutMs: number) => Promise<void>;
+  onRunWarmup: (panel?: MofidPanel, config?: PanelWarmupConfig) => Promise<void>;
   onSaveSettings: (s: AppSettings) => Promise<void>;
   onSetPassword: (password: string, enableLock: boolean) => Promise<void>;
   busy: boolean;
@@ -29,10 +32,10 @@ interface Props {
 export const NetworkVaultView: React.FC<Props> = ({
   settings,
   ntpStatus,
-  hostRtt,
+  warmupStats,
   hasPassword,
   onSyncNtp,
-  onProbeHosts,
+  onRunWarmup,
   onSaveSettings,
   onSetPassword,
   busy,
@@ -42,9 +45,18 @@ export const NetworkVaultView: React.FC<Props> = ({
   const [lockEnabled, setLockEnabled] = useState(settings.lock_enabled);
   const [savedNotice, setSavedNotice] = useState("");
 
+  const updatePanelWarmup = (panel: MofidPanel, patch: Partial<PanelWarmupConfig>) => {
+    setDraft((prev) => ({
+      ...prev,
+      panel_warmups: prev.panel_warmups.map((w) =>
+        w.panel === panel ? { ...w, ...patch } : w
+      ),
+    }));
+  };
+
   const handleSave = async () => {
     await onSaveSettings(draft);
-    setSavedNotice("تنظیمات با موفقیت ذخیره شد.");
+    setSavedNotice("تنظیمات گرم‌کن‌های اختصاصی و NTP ذخیره شد.");
     setTimeout(() => setSavedNotice(""), 2500);
   };
 
@@ -56,151 +68,176 @@ export const NetworkVaultView: React.FC<Props> = ({
   };
 
   return (
-    <div className="grid grid-cols-1 lg:grid-cols-2 gap-5 pb-4">
-      {/* Live Host RTT & Warmup */}
-      <section className="glass-panel rounded-3xl p-6 flex flex-col gap-4">
-        <div className="flex items-center justify-between">
+    <div className="flex flex-col gap-5 pb-4">
+      {/* 3 Dedicated Per-Panel Warmup Cards */}
+      <section className="glass-panel rounded-3xl p-5 flex flex-col gap-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <h2 className="text-base font-bold flex items-center gap-2">
-              <Wifi className="w-4 h-4 text-[var(--accent-sky)]" />
-              سنجش شبکه و استخرهای ایزوله مفید
+              <Flame className="w-4 h-4 text-[var(--accent-amber)]" />
+              گرم‌کن اختصاصی هر پنل (بدون سفارش صوری) + پایش نرخ پاسخ و RTT
             </h2>
             <p className="text-xs text-[var(--text-muted)] mt-0.5">
-              جداسازی کامل هسته Orbis (ایزی‌تریدر) از ApiGateway (مفید آنلاین و همراه پلاس)
+              ایزی‌تریدر (Orbis) روی متد OPTIONS /core/api/v2/order و مفید آنلاین/همراه پلاس با هدر اختصاصی titan/atlas گرم می‌شوند
             </p>
           </div>
-          <button
-            type="button"
-            disabled={busy}
-            onClick={() => onProbeHosts(draft.warmup.method, draft.warmup.timeout_ms)}
-            className="px-3.5 py-2 rounded-xl text-xs font-bold bg-[var(--accent-sky-soft)] text-[var(--accent-sky)] hover:brightness-110"
-          >
-            تست RTT و گرم‌کردن
-          </button>
+          <div className="flex gap-2">
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => onRunWarmup()}
+              className="px-3.5 py-2 rounded-xl text-xs font-bold bg-[var(--accent-amber-soft)] text-[var(--accent-amber)]"
+            >
+              اجرای گرم‌کن همه پنل‌ها
+            </button>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={handleSave}
+              className="px-4 py-2 rounded-xl text-xs font-bold text-white bg-gradient-to-l from-emerald-500 to-teal-500"
+            >
+              ذخیره تنظیمات
+            </button>
+          </div>
         </div>
 
-        <div className="grid grid-cols-1 gap-3">
-          {hostRtt.length === 0 ? (
-            <div className="glass-tile rounded-2xl p-4 text-xs text-[var(--text-muted)]">
-              برای مشاهده پینگ زنده سرورهای Orbis و ApiGateway روی «تست RTT و گرم‌کردن» کلیک کنید.
-            </div>
-          ) : (
-            hostRtt.map((h) => (
-              <div
-                key={h.host_group}
-                className="glass-tile rounded-2xl p-4 flex items-center justify-between gap-3"
-              >
-                <div>
-                  <div className="font-bold text-sm">{h.label_fa}</div>
-                  <div className="text-[11px] text-[var(--text-muted)] mt-0.5">{h.detail}</div>
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+          {draft.panel_warmups.map((wcfg) => {
+            const stat = warmupStats.find((s) => s.panel === wcfg.panel);
+            const meta = PANEL_META[wcfg.panel];
+            return (
+              <div key={wcfg.panel} className="glass-tile rounded-2xl p-4 flex flex-col gap-3">
+                <div className="flex items-center justify-between">
+                  <span className={`px-2.5 py-1 rounded-full text-xs font-bold ${meta.badgeClass}`}>
+                    {meta.label} · {meta.host}
+                  </span>
+                  <label className="flex items-center gap-1.5 text-xs">
+                    <input
+                      type="checkbox"
+                      checked={wcfg.enabled}
+                      onChange={(e) => updatePanelWarmup(wcfg.panel, { enabled: e.target.checked })}
+                    />
+                    فعال
+                  </label>
                 </div>
-                <span
-                  className={`px-3 py-1.5 rounded-xl font-bold tabular text-xs ${
-                    h.reachable
-                      ? "bg-[var(--accent-emerald-soft)] text-[var(--accent-emerald)]"
-                      : "bg-[var(--accent-rose-soft)] text-[var(--accent-rose)]"
-                  }`}
-                >
-                  {h.rtt_ms !== null ? `${h.rtt_ms}ms` : "قطع"}
-                </span>
+
+                {/* Live Telemetry Readout */}
+                <div className="rounded-xl bg-[var(--input-bg)] border border-[var(--glass-border)] p-3 text-xs">
+                  {stat ? (
+                    <div className="flex flex-col gap-1.5">
+                      <div className="flex items-center justify-between">
+                        <span className="text-[var(--text-muted)]">نرخ پاسخ‌دهی شبکه:</span>
+                        <strong
+                          className={`tabular ${
+                            stat.response_rate_pct >= 80
+                              ? "text-[var(--accent-emerald)]"
+                              : "text-[var(--accent-rose)]"
+                          }`}
+                        >
+                          {stat.response_rate_pct.toFixed(1)}% ({stat.succeeded}/{stat.total_requests})
+                        </strong>
+                      </div>
+                      <div className="flex items-center justify-between">
+                        <span className="text-[var(--text-muted)]">میانگین / کمترین RTT:</span>
+                        <strong className="tabular">
+                          {stat.avg_rtt_ms ?? "--"}ms / {stat.min_rtt_ms ?? "--"}ms
+                        </strong>
+                      </div>
+                      <div className="text-[11px] text-[var(--text-muted)] truncate">{stat.detail}</div>
+                    </div>
+                  ) : (
+                    <div className="text-[11px] text-[var(--text-muted)]">
+                      برای سنجش نرخ پاسخ و گرم‌کردن سوکت این پنل دکمه تست را بزنید.
+                    </div>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label className="block text-[11px] text-[var(--text-muted)] mb-1">متد HTTP</label>
+                    <select
+                      value={wcfg.method}
+                      onChange={(e) =>
+                        updatePanelWarmup(wcfg.panel, { method: e.target.value as WarmupMethod })
+                      }
+                      className="glass-input w-full text-xs tabular !py-1.5"
+                    >
+                      <option value="OPTIONS">OPTIONS (پیشنهادی)</option>
+                      <option value="HEAD">HEAD</option>
+                      <option value="GET">GET</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-[var(--text-muted)] mb-1">تعداد سوکت موازی</label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={20}
+                      value={wcfg.concurrent_probes}
+                      onChange={(e) =>
+                        updatePanelWarmup(wcfg.panel, { concurrent_probes: Number(e.target.value) })
+                      }
+                      className="glass-input w-full text-xs tabular !py-1.5"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-[11px] text-[var(--text-muted)] mb-1">مسیر اختصاصی Endpoint</label>
+                  <input
+                    value={wcfg.endpoint_path}
+                    onChange={(e) => updatePanelWarmup(wcfg.panel, { endpoint_path: e.target.value })}
+                    className="glass-input w-full text-xs tabular !py-1.5"
+                  />
+                </div>
+
+                <div className="flex items-center justify-between pt-1">
+                  <label className="flex items-center gap-1.5 text-[11px] text-[var(--text-secondary)]">
+                    <input
+                      type="checkbox"
+                      checked={wcfg.use_auth_token}
+                      onChange={(e) =>
+                        updatePanelWarmup(wcfg.panel, { use_auth_token: e.target.checked })
+                      }
+                    />
+                    ارسال با توکن اکانت
+                  </label>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => onRunWarmup(wcfg.panel, wcfg)}
+                    className="px-3 py-1.5 rounded-xl text-[11px] font-bold bg-[var(--accent-sky-soft)] text-[var(--accent-sky)] flex items-center gap-1"
+                  >
+                    <Wifi className="w-3.5 h-3.5" />
+                    تست این پنل
+                  </button>
+                </div>
               </div>
-            ))
-          )}
-        </div>
-
-        {/* Non-Order Warmup Config */}
-        <div className="glass-tile rounded-2xl p-4 flex flex-col gap-3 mt-1">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-bold flex items-center gap-1.5">
-              <Flame className="w-4 h-4 text-[var(--accent-amber)]" />
-              تنظیمات گرم‌کن غیرسفارشی (بدون سفارش صوری)
-            </span>
-            <label className="flex items-center gap-2 text-xs">
-              <input
-                type="checkbox"
-                checked={draft.warmup.enabled}
-                onChange={(e) =>
-                  setDraft({
-                    ...draft,
-                    warmup: { ...draft.warmup, enabled: e.target.checked },
-                  })
-                }
-              />
-              فعال
-            </label>
-          </div>
-
-          <div className="grid grid-cols-3 gap-2.5">
-            <div>
-              <label className="block text-[11px] text-[var(--text-muted)] mb-1">متد HTTP</label>
-              <select
-                value={draft.warmup.method}
-                onChange={(e) =>
-                  setDraft({
-                    ...draft,
-                    warmup: { ...draft.warmup, method: e.target.value as WarmupMethod },
-                  })
-                }
-                className="glass-input w-full text-xs tabular"
-              >
-                <option value="HEAD">HEAD</option>
-                <option value="GET">GET</option>
-                <option value="OPTIONS">OPTIONS</option>
-              </select>
-            </div>
-            <div>
-              <label className="block text-[11px] text-[var(--text-muted)] mb-1">فاصله قبل شلیک (ms)</label>
-              <input
-                type="number"
-                value={draft.warmup.before_ms}
-                onChange={(e) =>
-                  setDraft({
-                    ...draft,
-                    warmup: { ...draft.warmup, before_ms: Number(e.target.value) },
-                  })
-                }
-                className="glass-input w-full text-xs tabular"
-              />
-            </div>
-            <div>
-              <label className="block text-[11px] text-[var(--text-muted)] mb-1">تایم‌اوت (ms)</label>
-              <input
-                type="number"
-                value={draft.warmup.timeout_ms}
-                onChange={(e) =>
-                  setDraft({
-                    ...draft,
-                    warmup: { ...draft.warmup, timeout_ms: Number(e.target.value) },
-                  })
-                }
-                className="glass-input w-full text-xs tabular"
-              />
-            </div>
-          </div>
+            );
+          })}
         </div>
       </section>
 
-      {/* NTP, Hamrah Protocol & Vault Security */}
-      <section className="glass-panel rounded-3xl p-6 flex flex-col gap-5">
-        {/* NTP Sync */}
-        <div className="flex flex-col gap-3">
+      {/* NTP + Security */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+        <section className="glass-panel rounded-3xl p-5 flex flex-col gap-3">
           <div className="flex items-center justify-between">
-            <h2 className="text-base font-bold flex items-center gap-2">
+            <h2 className="text-sm font-bold flex items-center gap-2">
               <Clock className="w-4 h-4 text-[var(--accent-emerald)]" />
-              همگام‌سازی ساعت اتمی (NTP)
+              همگام‌سازی ساعت اتمی (NTP دستی و خودکار)
             </h2>
             <button
               type="button"
               disabled={busy}
               onClick={() => onSyncNtp(draft.ntp_server)}
-              className="px-3.5 py-1.5 rounded-xl text-xs font-bold bg-[var(--accent-emerald-soft)] text-[var(--accent-emerald)]"
+              className="px-3 py-1.5 rounded-xl text-xs font-bold bg-[var(--accent-emerald-soft)] text-[var(--accent-emerald)]"
             >
               همگام‌سازی الان
             </button>
           </div>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div className="grid grid-cols-2 gap-3">
             <div>
-              <label className="block text-xs text-[var(--text-secondary)] mb-1">سرور NTP</label>
+              <label className="block text-xs text-[var(--text-secondary)] mb-1">آدرس سرور NTP</label>
               <input
                 value={draft.ntp_server}
                 onChange={(e) => setDraft({ ...draft, ntp_server: e.target.value })}
@@ -209,62 +246,44 @@ export const NetworkVaultView: React.FC<Props> = ({
               />
             </div>
             <div>
-              <label className="block text-xs text-[var(--text-secondary)] mb-1">
-                مقدار orderFrom همراه پلاس
-              </label>
+              <label className="block text-xs text-[var(--text-secondary)] mb-1">orderFrom همراه پلاس</label>
               <select
                 value={draft.hamrah_order_from}
                 onChange={(e) => setDraft({ ...draft, hamrah_order_from: e.target.value })}
                 className="glass-input w-full text-xs tabular"
               >
-                <option value="Atlas">Atlas (پیش‌فرض همراه پلاس)</option>
-                <option value="Titan">Titan (در صورت نیاز سرور)</option>
+                <option value="Atlas">Atlas</option>
+                <option value="Titan">Titan</option>
               </select>
             </div>
           </div>
           {ntpStatus && (
-            <div className="glass-tile rounded-xl px-3.5 py-2.5 text-xs flex items-center gap-2">
+            <div className="glass-tile rounded-xl px-3 py-2 text-xs flex items-center gap-2">
               <Radio className="w-3.5 h-3.5 text-[var(--accent-emerald)] shrink-0" />
               <span>{ntpStatus.detail}</span>
             </div>
           )}
-          <div className="flex justify-end">
-            <button
-              type="button"
-              disabled={busy}
-              onClick={handleSave}
-              className="px-4 py-2 rounded-xl text-xs font-bold text-white bg-gradient-to-l from-emerald-500 to-teal-500"
-            >
-              ذخیره تنظیمات شبکه و گرم‌کن
-            </button>
-          </div>
-        </div>
+        </section>
 
-        <hr className="border-[var(--glass-border)]" />
-
-        {/* App Lock Security */}
-        <div className="flex flex-col gap-3">
-          <h3 className="text-sm font-bold flex items-center gap-2">
+        <section className="glass-panel rounded-3xl p-5 flex flex-col gap-3">
+          <h2 className="text-sm font-bold flex items-center gap-2">
             <ShieldCheck className="w-4 h-4 text-[var(--accent-emerald)]" />
-            قفل امنیتی نرم‌افزار و گاوصندوق توکن
-          </h3>
-          <p className="text-xs text-[var(--text-muted)]">
-            تمام توکن‌های شما در دیتابیس محلی SQLite با الگوریتم AES-256-GCM رمزنگاری می‌شوند و هدر Bearer در تمام لاگ‌ها سانسور می‌گردد.
-          </p>
+            قفل امنیتی و رمز عبور اختصاصی
+          </h2>
           <label className="flex items-center gap-2 text-xs font-semibold">
             <input
               type="checkbox"
               checked={lockEnabled}
               onChange={(e) => setLockEnabled(e.target.checked)}
             />
-            درخواست رمز عبور هنگام باز کردن نرم‌افزار
+            درخواست رمز عبور برای باز کردن ربات و تغییر تنظیمات
           </label>
           <div className="flex gap-2">
             <input
               type="password"
               value={newPwd}
               onChange={(e) => setNewPwd(e.target.value)}
-              placeholder={hasPassword ? "رمز جدید (برای تغییر)" : "تعیین رمز عبور اختصاصی..."}
+              placeholder={hasPassword ? "رمز جدید..." : "تعیین رمز عبور..."}
               className="glass-input flex-1 text-xs"
             />
             <button
@@ -274,14 +293,14 @@ export const NetworkVaultView: React.FC<Props> = ({
               className="px-4 py-2 rounded-xl text-xs font-bold glass-tile hover:border-[var(--accent-emerald)] flex items-center gap-1.5"
             >
               <Lock className="w-3.5 h-3.5" />
-              اعمال امنیت
+              اعمال قفل
             </button>
           </div>
           {savedNotice && (
             <div className="text-xs font-semibold text-[var(--accent-emerald)]">{savedNotice}</div>
           )}
-        </div>
-      </section>
+        </section>
+      </div>
     </div>
   );
 };

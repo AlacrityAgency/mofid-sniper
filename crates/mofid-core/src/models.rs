@@ -2,7 +2,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-/// Exact Mofid OIDC Bearer JWT lifetime: 6 hours (fixes legacy 42,600s bug).
+/// Exact Mofid OIDC Bearer JWT lifetime: 6 hours.
 pub const MOFID_TOKEN_TTL_SECS: i64 = 21_600;
 pub const TOKEN_WARNING_THRESHOLD_SECS: i64 = 1_800;
 
@@ -40,7 +40,8 @@ impl MofidPanel {
     pub fn host_group(self) -> &'static str {
         match self {
             Self::EasyTrader => "orbis",
-            Self::MofidOnline | Self::HamrahPlus => "apigateway",
+            Self::MofidOnline => "apigateway_titan",
+            Self::HamrahPlus => "apigateway_atlas",
         }
     }
 
@@ -49,6 +50,13 @@ impl MofidPanel {
             Self::EasyTrader => "https://d.easytrader.ir",
             Self::MofidOnline => "https://tg.mofidonline.com",
             Self::HamrahPlus => "https://mobile.mofidonline.com",
+        }
+    }
+
+    pub fn base_api_url(self) -> &'static str {
+        match self {
+            Self::EasyTrader => "https://api-mts.orbis.easytrader.ir",
+            Self::MofidOnline | Self::HamrahPlus => "https://mofidonline.com/apigateway",
         }
     }
 
@@ -70,21 +78,10 @@ impl MofidPanel {
         }
     }
 
-    pub fn open_orders_endpoint(self) -> &'static str {
+    pub fn default_warmup_path(self) -> &'static str {
         match self {
-            Self::EasyTrader => "https://api-mts.orbis.easytrader.ir/core/api/order",
-            Self::MofidOnline | Self::HamrahPlus => {
-                "https://mofidonline.com/apigateway/api/v1/Order/open-orders"
-            }
-        }
-    }
-
-    pub fn warmup_endpoint(self) -> &'static str {
-        match self {
-            Self::EasyTrader => "https://api-mts.orbis.easytrader.ir/easy/api/money",
-            Self::MofidOnline | Self::HamrahPlus => {
-                "https://mofidonline.com/apigateway/api/v1/Order/open-orders"
-            }
+            Self::EasyTrader => "/core/api/v2/order",
+            Self::MofidOnline | Self::HamrahPlus => "/api/v1/Order/send",
         }
     }
 
@@ -126,9 +123,17 @@ pub enum TokenHealth {
 #[serde(rename_all = "UPPERCASE")]
 pub enum WarmupMethod {
     #[default]
+    Options,
     Head,
     Get,
-    Options,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum DispatchOrder {
+    #[default]
+    Priority,
+    Randomize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -146,6 +151,12 @@ pub struct Account {
     pub title: String,
     pub owner_group: String,
     pub panel: MofidPanel,
+    #[serde(default)]
+    pub username: String,
+    #[serde(default)]
+    pub has_password: bool,
+    #[serde(default = "default_priority")]
+    pub priority: i32,
     pub active_today: bool,
     pub active_tomorrow: bool,
     pub has_token: bool,
@@ -155,6 +166,10 @@ pub struct Account {
     pub buying_power: i64,
     pub order_override: Option<AccountOrderOverride>,
     pub created_at: DateTime<Utc>,
+}
+
+fn default_priority() -> i32 {
+    10
 }
 
 impl Account {
@@ -187,6 +202,9 @@ impl Account {
             title,
             owner_group,
             panel,
+            username: String::new(),
+            has_password: false,
+            priority: 10,
             active_today: true,
             active_tomorrow: true,
             has_token: false,
@@ -225,53 +243,112 @@ pub struct SymbolInfo {
     pub source: String,
 }
 
+/// Dedicated per-panel non-order warmup configuration (EasyTrader / MofidOnline / HamrahPlus).
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct WarmupConfig {
+pub struct PanelWarmupConfig {
+    pub panel: MofidPanel,
     pub enabled: bool,
     pub method: WarmupMethod,
-    /// Milliseconds before target_time to execute parallel non-order warmup per host.
+    pub endpoint_path: String,
+    pub use_auth_token: bool,
     pub before_ms: u64,
-    /// Timeout per warmup request (ms) so it never blocks order dispatch.
     pub timeout_ms: u64,
+    pub concurrent_probes: u32,
 }
 
-impl Default for WarmupConfig {
-    fn default() -> Self {
-        Self {
-            enabled: true,
-            method: WarmupMethod::Head,
-            before_ms: 1500,
-            timeout_ms: 900,
+impl PanelWarmupConfig {
+    pub fn default_for(panel: MofidPanel) -> Self {
+        match panel {
+            MofidPanel::EasyTrader => Self {
+                panel,
+                enabled: true,
+                // OPTIONS preflight on /core/api/v2/order warms the exact Orbis TLS/HTTP2 order socket
+                // without hitting GET restrictions or sending dummy orders.
+                method: WarmupMethod::Options,
+                endpoint_path: "/core/api/v2/order".into(),
+                use_auth_token: false,
+                before_ms: 1500,
+                timeout_ms: 900,
+                concurrent_probes: 3,
+            },
+            MofidPanel::MofidOnline => Self {
+                panel,
+                enabled: true,
+                method: WarmupMethod::Options,
+                endpoint_path: "/api/v1/Order/send".into(),
+                use_auth_token: false,
+                before_ms: 1500,
+                timeout_ms: 900,
+                concurrent_probes: 3,
+            },
+            MofidPanel::HamrahPlus => Self {
+                panel,
+                enabled: true,
+                method: WarmupMethod::Options,
+                endpoint_path: "/api/v1/Order/send".into(),
+                use_auth_token: false,
+                before_ms: 1500,
+                timeout_ms: 900,
+                concurrent_probes: 3,
+            },
         }
     }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WarmupStats {
+    pub panel: MofidPanel,
+    pub label_fa: String,
+    pub endpoint: String,
+    pub method: WarmupMethod,
+    pub total_requests: u32,
+    pub succeeded: u32,
+    pub response_rate_pct: f64,
+    pub last_rtt_ms: Option<u64>,
+    pub avg_rtt_ms: Option<u64>,
+    pub min_rtt_ms: Option<u64>,
+    pub last_http_status: Option<u16>,
+    pub reachable: bool,
+    pub checked_at: DateTime<Utc>,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ScheduleConfig {
-    /// Target time in `HH:MM:SS.mmm` (Tehran local time).
-    pub target_time: String,
+    /// Start time in `HH:MM:SS.mmm` (Tehran local time).
+    pub start_time: String,
+    /// End time in `HH:MM:SS.mmm` (used when burst_enabled = true).
+    pub end_time: String,
     pub dry_run: bool,
-    /// Compensate dispatch time by half of measured RTT (ms).
+    /// Compensate dispatch time by RTT offset (ms).
     pub rtt_compensation_ms: i64,
-    /// Number of waves to send per account (1 = single sniper shot, >1 = burst).
-    pub burst_count: u32,
-    /// Interval between burst waves in ms.
+    /// Asynchronous Fire-and-Forget burst mode (1..=1000 ms interval between waves without waiting for responses).
+    pub burst_enabled: bool,
     pub burst_interval_ms: u64,
-    /// Optional stagger between accounts sharing the same host (ms).
+    /// Maximum waves safety cap when burst is enabled.
+    pub max_waves: u32,
+    /// Priority order or randomized distribution across accounts.
+    #[serde(default)]
+    pub dispatch_order: DispatchOrder,
+    /// Optional micro-stagger between accounts within a wave (ms).
     pub stagger_ms: u64,
-    pub warmup: WarmupConfig,
+    /// Run per-panel dedicated non-order warmups before start_time.
+    pub warmup_before_fire: bool,
 }
 
 impl Default for ScheduleConfig {
     fn default() -> Self {
         Self {
-            target_time: "08:44:59.950".into(),
+            start_time: "08:44:59.950".into(),
+            end_time: "08:45:03.000".into(),
             dry_run: true,
             rtt_compensation_ms: 0,
-            burst_count: 1,
-            burst_interval_ms: 60,
+            burst_enabled: true,
+            burst_interval_ms: 100,
+            max_waves: 30,
+            dispatch_order: DispatchOrder::Priority,
             stagger_ms: 0,
-            warmup: WarmupConfig::default(),
+            warmup_before_fire: true,
         }
     }
 }
@@ -291,9 +368,7 @@ pub struct OrderResult {
     pub http_status: u16,
     pub broker_order_id: Option<String>,
     pub message: String,
-    /// Exact dispatch deviation from scheduled target time in milliseconds (negative = early, positive = late).
     pub delta_ms: i64,
-    /// Measured network round-trip time in milliseconds.
     pub rtt_ms: u64,
     pub queue_rank: Option<u32>,
     pub queue_volume_ahead: Option<i64>,
@@ -314,24 +389,12 @@ pub struct NtpSyncResult {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct HostRttStatus {
-    pub host_group: String,
-    pub label_fa: String,
-    pub endpoint: String,
-    pub rtt_ms: Option<u64>,
-    pub reachable: bool,
-    pub http_status: Option<u16>,
-    pub checked_at: DateTime<Utc>,
-    pub detail: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppSettings {
     pub ntp_server: String,
     pub hamrah_order_from: String,
     pub default_dry_run: bool,
     pub lock_enabled: bool,
-    pub warmup: WarmupConfig,
+    pub panel_warmups: Vec<PanelWarmupConfig>,
 }
 
 impl Default for AppSettings {
@@ -341,7 +404,11 @@ impl Default for AppSettings {
             hamrah_order_from: "Atlas".into(),
             default_dry_run: true,
             lock_enabled: false,
-            warmup: WarmupConfig::default(),
+            panel_warmups: vec![
+                PanelWarmupConfig::default_for(MofidPanel::EasyTrader),
+                PanelWarmupConfig::default_for(MofidPanel::MofidOnline),
+                PanelWarmupConfig::default_for(MofidPanel::HamrahPlus),
+            ],
         }
     }
 }

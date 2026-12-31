@@ -1,7 +1,7 @@
 use chrono::{DateTime, Utc};
 use mofid_core::{
     decrypt_secret, encrypt_secret, hash_password, verify_password, Account, AccountOrderOverride,
-    AppSettings, MofidPanel, OrderResult, OrderSide,
+    AppSettings, MofidPanel, OrderResult, OrderSide, PanelWarmupConfig,
 };
 use rusqlite::{params, Connection, OptionalExtension};
 use std::path::Path;
@@ -41,6 +41,9 @@ impl VaultDb {
                 title TEXT NOT NULL,
                 owner_group TEXT NOT NULL DEFAULT 'عمومی',
                 panel TEXT NOT NULL,
+                username TEXT NOT NULL DEFAULT '',
+                password_enc TEXT NOT NULL DEFAULT '',
+                priority INTEGER NOT NULL DEFAULT 10,
                 active_today INTEGER NOT NULL DEFAULT 1,
                 active_tomorrow INTEGER NOT NULL DEFAULT 1,
                 token_enc TEXT NOT NULL DEFAULT '',
@@ -80,6 +83,12 @@ impl VaultDb {
             );
             "#,
         )?;
+
+        // Safe migrations for existing v1 databases
+        let _ = conn.execute("ALTER TABLE accounts ADD COLUMN username TEXT NOT NULL DEFAULT ''", []);
+        let _ = conn.execute("ALTER TABLE accounts ADD COLUMN password_enc TEXT NOT NULL DEFAULT ''", []);
+        let _ = conn.execute("ALTER TABLE accounts ADD COLUMN priority INTEGER NOT NULL DEFAULT 10", []);
+
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
             key_seed,
@@ -89,17 +98,21 @@ impl VaultDb {
     pub fn list_accounts(&self) -> Result<Vec<Account>, StorageError> {
         let guard = self.conn.lock().unwrap();
         let mut stmt = guard.prepare(
-            "SELECT id, title, owner_group, panel, active_today, active_tomorrow,
-                    token_enc, token_updated_at, buying_power, order_override_json, created_at
+            "SELECT id, title, owner_group, panel, username, password_enc, priority,
+                    active_today, active_tomorrow, token_enc, token_updated_at,
+                    buying_power, order_override_json, created_at
              FROM accounts
-             ORDER BY created_at ASC",
+             ORDER BY priority ASC, created_at ASC",
         )?;
         let now = Utc::now();
         let rows = stmt.query_map([], |row| {
             let panel_str: String = row.get(3)?;
             let panel = parse_panel(&panel_str);
-            let token_enc: String = row.get(6)?;
-            let token_updated_str: Option<String> = row.get(7)?;
+            let username: String = row.get(4)?;
+            let password_enc: String = row.get(5)?;
+            let priority: i32 = row.get(6)?;
+            let token_enc: String = row.get(9)?;
+            let token_updated_str: Option<String> = row.get(10)?;
             let token_updated_at = token_updated_str
                 .as_deref()
                 .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
@@ -107,11 +120,11 @@ impl VaultDb {
             let has_token = !token_enc.trim().is_empty();
             let (token_remaining_secs, token_health) =
                 Account::compute_token_health(has_token, token_updated_at, now);
-            let override_json: Option<String> = row.get(9)?;
+            let override_json: Option<String> = row.get(12)?;
             let order_override = override_json
                 .as_deref()
                 .and_then(|s| serde_json::from_str::<AccountOrderOverride>(s).ok());
-            let created_str: String = row.get(10)?;
+            let created_str: String = row.get(13)?;
             let created_at = DateTime::parse_from_rfc3339(&created_str)
                 .map(|d| d.with_timezone(&Utc))
                 .unwrap_or_else(|_| Utc::now());
@@ -121,13 +134,16 @@ impl VaultDb {
                 title: row.get(1)?,
                 owner_group: row.get(2)?,
                 panel,
-                active_today: row.get::<_, i64>(4)? != 0,
-                active_tomorrow: row.get::<_, i64>(5)? != 0,
+                username,
+                has_password: !password_enc.trim().is_empty(),
+                priority,
+                active_today: row.get::<_, i64>(7)? != 0,
+                active_tomorrow: row.get::<_, i64>(8)? != 0,
                 has_token,
                 token_updated_at,
                 token_remaining_secs,
                 token_health,
-                buying_power: row.get(8)?,
+                buying_power: row.get(11)?,
                 order_override,
                 created_at,
             })
@@ -143,16 +159,25 @@ impl VaultDb {
     pub fn upsert_account(
         &self,
         account: &Account,
+        raw_password: Option<&str>,
         raw_token: Option<&str>,
     ) -> Result<(), StorageError> {
         let guard = self.conn.lock().unwrap();
-        let existing_token: Option<(String, Option<String>)> = guard
+        let existing: Option<(String, String, Option<String>)> = guard
             .query_row(
-                "SELECT token_enc, token_updated_at FROM accounts WHERE id = ?1",
+                "SELECT password_enc, token_enc, token_updated_at FROM accounts WHERE id = ?1",
                 params![&account.id],
-                |r| Ok((r.get(0)?, r.get(1)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
             .optional()?;
+
+        let (prev_pwd, prev_tok, prev_tok_ts) =
+            existing.unwrap_or((String::new(), String::new(), None));
+
+        let password_enc = match raw_password {
+            Some(p) if !p.trim().is_empty() => encrypt_secret(&self.key_seed, p.trim())?,
+            _ => prev_pwd,
+        };
 
         let (token_enc, token_updated_at) = match raw_token {
             Some(tok) if !tok.trim().is_empty() => {
@@ -161,7 +186,7 @@ impl VaultDb {
                 (enc, Some(Utc::now().to_rfc3339()))
             }
             Some(_) => (String::new(), None),
-            None => existing_token.unwrap_or((String::new(), None)),
+            None => (prev_tok, prev_tok_ts),
         };
 
         let override_json = account
@@ -172,13 +197,17 @@ impl VaultDb {
 
         guard.execute(
             "INSERT INTO accounts (
-                id, title, owner_group, panel, active_today, active_tomorrow,
-                token_enc, token_updated_at, buying_power, order_override_json, created_at
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+                id, title, owner_group, panel, username, password_enc, priority,
+                active_today, active_tomorrow, token_enc, token_updated_at,
+                buying_power, order_override_json, created_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
              ON CONFLICT(id) DO UPDATE SET
                 title = excluded.title,
                 owner_group = excluded.owner_group,
                 panel = excluded.panel,
+                username = excluded.username,
+                password_enc = excluded.password_enc,
+                priority = excluded.priority,
                 active_today = excluded.active_today,
                 active_tomorrow = excluded.active_tomorrow,
                 token_enc = excluded.token_enc,
@@ -190,6 +219,9 @@ impl VaultDb {
                 account.title,
                 account.owner_group,
                 account.panel.id(),
+                account.username,
+                password_enc,
+                account.priority,
                 i64::from(account.active_today),
                 i64::from(account.active_tomorrow),
                 token_enc,
@@ -199,6 +231,23 @@ impl VaultDb {
                 account.created_at.to_rfc3339(),
             ],
         )?;
+        Ok(())
+    }
+
+    pub fn update_account_order_override(
+        &self,
+        account_id: &str,
+        order_override: Option<&AccountOrderOverride>,
+    ) -> Result<(), StorageError> {
+        let json = order_override.map(serde_json::to_string).transpose()?;
+        let guard = self.conn.lock().unwrap();
+        let affected = guard.execute(
+            "UPDATE accounts SET order_override_json = ?1 WHERE id = ?2",
+            params![json, account_id],
+        )?;
+        if affected == 0 {
+            return Err(StorageError::NotFound);
+        }
         Ok(())
     }
 
@@ -226,6 +275,29 @@ impl VaultDb {
             return Err(StorageError::NotFound);
         }
         Ok(())
+    }
+
+    pub fn get_decrypted_credentials(
+        &self,
+        account_id: &str,
+    ) -> Result<(String, String), StorageError> {
+        let guard = self.conn.lock().unwrap();
+        let row: Option<(String, String)> = guard
+            .query_row(
+                "SELECT username, password_enc FROM accounts WHERE id = ?1",
+                params![account_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        let Some((user, pwd_enc)) = row else {
+            return Err(StorageError::NotFound);
+        };
+        let pwd = if pwd_enc.trim().is_empty() {
+            String::new()
+        } else {
+            decrypt_secret(&self.key_seed, &pwd_enc)?
+        };
+        Ok((user, pwd))
     }
 
     pub fn get_decrypted_token(&self, account_id: &str) -> Result<Option<String>, StorageError> {
@@ -265,10 +337,7 @@ impl VaultDb {
 
     pub fn rollover_tomorrow_to_today(&self) -> Result<usize, StorageError> {
         let guard = self.conn.lock().unwrap();
-        let count = guard.execute(
-            "UPDATE accounts SET active_today = active_tomorrow",
-            [],
-        )?;
+        let count = guard.execute("UPDATE accounts SET active_today = active_tomorrow", [])?;
         Ok(count)
     }
 
@@ -324,10 +393,7 @@ impl VaultDb {
 
     pub fn mark_log_cancelled(&self, log_id: &str) -> Result<(), StorageError> {
         let guard = self.conn.lock().unwrap();
-        guard.execute(
-            "UPDATE order_logs SET cancelled = 1 WHERE id = ?1",
-            params![log_id],
-        )?;
+        guard.execute("UPDATE order_logs SET cancelled = 1 WHERE id = ?1", params![log_id])?;
         Ok(())
     }
 
@@ -411,10 +477,16 @@ impl VaultDb {
                 r.get(0)
             })
             .optional()?;
-        match val {
-            Some(s) => Ok(serde_json::from_str(&s).unwrap_or_default()),
-            None => Ok(AppSettings::default()),
+        let mut settings: AppSettings = val
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default();
+        // Ensure all 3 dedicated panel warmup configs always exist
+        for panel in MofidPanel::ALL {
+            if !settings.panel_warmups.iter().any(|w| w.panel == panel) {
+                settings.panel_warmups.push(PanelWarmupConfig::default_for(panel));
+            }
         }
+        Ok(settings)
     }
 
     pub fn save_settings(&self, settings: &AppSettings) -> Result<(), StorageError> {

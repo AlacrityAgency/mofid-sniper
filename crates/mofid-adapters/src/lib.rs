@@ -1,2 +1,6 @@
-pub mod client;
-pub use client::{AdapterError, MofidAdapterPool};
+pub mod oidc;
+pub mod providers;
+
+pub use providers::{
+    EasyTraderProvider, HamrahPlusProvider, MofidOnlineProvider, ProviderRegistry,
+};

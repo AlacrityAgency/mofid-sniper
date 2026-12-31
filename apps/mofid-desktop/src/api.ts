@@ -1,151 +1,165 @@
-import { invoke } from "@tauri-apps/api/core";
-import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
   Account,
+  AccountOrderOverride,
   AppSettings,
   BootstrapState,
-  HostRttStatus,
+  DispatchOrder,
+  LoginOutcome,
+  MofidPanel,
   NtpSyncResult,
   OrderRequest,
   OrderResult,
+  PanelWarmupConfig,
   SaveAccountPayload,
   ScheduleConfig,
   SymbolInfo,
-  WarmupMethod,
+  WarmupStats,
 } from "./types";
 
-export const isTauri = (): boolean =>
-  typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
-
-export async function getBootstrapState(): Promise<BootstrapState> {
-  return invoke<BootstrapState>("get_bootstrap_state");
+async function req<T>(url: string, init?: RequestInit): Promise<T> {
+  const resp = await fetch(url, {
+    headers: { "Content-Type": "application/json" },
+    ...init,
+  });
+  if (!resp.ok) {
+    const text = await resp.text();
+    try {
+      const parsed = JSON.parse(text);
+      throw new Error(parsed.error || `HTTP ${resp.status}`);
+    } catch {
+      throw new Error(text || `HTTP ${resp.status}`);
+    }
+  }
+  const ct = resp.headers.get("content-type") || "";
+  if (ct.includes("application/json")) {
+    return (await resp.json()) as T;
+  }
+  return undefined as T;
 }
 
-export async function unlockApp(password: string): Promise<boolean> {
-  return invoke<boolean>("unlock_app", { password });
-}
+export const getBootstrapState = () => req<BootstrapState>("/api/bootstrap");
+export const unlockApp = (password: string) =>
+  req<boolean>("/api/unlock", { method: "POST", body: JSON.stringify({ password }) });
+export const lockApp = () => req<void>("/api/lock", { method: "POST" });
+export const setAppPassword = (newPassword: string, enableLock: boolean) =>
+  req<void>("/api/password", {
+    method: "POST",
+    body: JSON.stringify({ new_password: newPassword, enable_lock: enableLock }),
+  });
 
-export async function lockApp(): Promise<void> {
-  return invoke("lock_app");
-}
-
-export async function setAppPassword(
-  newPassword: string,
-  enableLock: boolean
-): Promise<void> {
-  return invoke("set_app_password", { newPassword, enableLock });
-}
-
-export async function saveAccount(payload: SaveAccountPayload): Promise<Account[]> {
-  return invoke<Account[]>("save_account", { payload });
-}
-
-export async function updateAccountToken(
-  accountId: string,
-  rawToken: string
-): Promise<Account[]> {
-  return invoke<Account[]>("update_account_token", { accountId, rawToken });
-}
-
-export async function setAccountDailyQueue(
+export const listAccounts = () => req<Account[]>("/api/accounts");
+export const saveAccount = (payload: SaveAccountPayload) =>
+  req<Account[]>("/api/accounts", { method: "POST", body: JSON.stringify(payload) });
+export const updateAccountToken = (accountId: string, rawToken: string) =>
+  req<Account[]>(`/api/accounts/${encodeURIComponent(accountId)}/token`, {
+    method: "POST",
+    body: JSON.stringify({ raw_token: rawToken }),
+  });
+export const loginAccount = (accountId: string, dryRun: boolean, captchaCode?: string) =>
+  req<LoginOutcome>(`/api/accounts/${encodeURIComponent(accountId)}/login`, {
+    method: "POST",
+    body: JSON.stringify({ dry_run: dryRun, captcha_code: captchaCode ?? null }),
+  });
+export const loginAllAccounts = (dryRun: boolean) =>
+  req<{ succeeded: number; failed: number; captcha_needed: number; accounts: Account[] }>(
+    "/api/accounts/login-all",
+    { method: "POST", body: JSON.stringify({ dry_run: dryRun }) }
+  );
+export const setAccountDailyQueue = (
   accountId: string,
   activeToday: boolean,
   activeTomorrow: boolean
-): Promise<Account[]> {
-  return invoke<Account[]>("set_account_daily_queue", {
-    accountId,
-    activeToday,
-    activeTomorrow,
+) =>
+  req<Account[]>(`/api/accounts/${encodeURIComponent(accountId)}/queue`, {
+    method: "POST",
+    body: JSON.stringify({ active_today: activeToday, active_tomorrow: activeTomorrow }),
   });
-}
-
-export async function rolloverTomorrowQueue(): Promise<Account[]> {
-  return invoke<Account[]>("rollover_tomorrow_queue");
-}
-
-export async function deleteAccount(accountId: string): Promise<Account[]> {
-  return invoke<Account[]>("delete_account", { accountId });
-}
-
-export async function seedDemoAccounts(): Promise<Account[]> {
-  return invoke<Account[]>("seed_demo_accounts");
-}
-
-export async function searchSymbols(query: string): Promise<SymbolInfo[]> {
-  return invoke<SymbolInfo[]>("search_symbols", { query });
-}
-
-export async function getSymbolInfo(isin: string): Promise<SymbolInfo | null> {
-  return invoke<SymbolInfo | null>("get_symbol_info", { isin });
-}
-
-export async function syncNtp(server?: string): Promise<NtpSyncResult> {
-  return invoke<NtpSyncResult>("sync_ntp", { server: server ?? null });
-}
-
-export async function probeHostsRtt(
-  method?: WarmupMethod,
-  timeoutMs?: number
-): Promise<HostRttStatus[]> {
-  return invoke<HostRttStatus[]>("probe_hosts_rtt", {
-    method: method ?? null,
-    timeoutMs: timeoutMs ?? null,
+export const setAccountOverride = (
+  accountId: string,
+  orderOverride: AccountOrderOverride | null
+) =>
+  req<Account[]>(`/api/accounts/${encodeURIComponent(accountId)}/override`, {
+    method: "POST",
+    body: JSON.stringify({ order_override: orderOverride }),
   });
-}
+export const rolloverTomorrowQueue = () =>
+  req<Account[]>("/api/accounts/rollover", { method: "POST" });
+export const deleteAccount = (accountId: string) =>
+  req<Account[]>(`/api/accounts/${encodeURIComponent(accountId)}`, { method: "DELETE" });
+export const seedDemoAccounts = () =>
+  req<Account[]>("/api/accounts/seed-demo", { method: "POST" });
 
-export async function fireNow(
+export const searchSymbols = (query: string) =>
+  req<SymbolInfo[]>(`/api/symbols/search?q=${encodeURIComponent(query)}`);
+export const getSymbolInfo = (isin: string) =>
+  req<SymbolInfo | null>(`/api/symbols/${encodeURIComponent(isin)}`);
+
+export const syncNtp = (server?: string) =>
+  req<NtpSyncResult>("/api/ntp/sync", {
+    method: "POST",
+    body: JSON.stringify({ server: server ?? null }),
+  });
+
+export const runWarmup = (
+  dryRun: boolean,
+  panel?: MofidPanel,
+  config?: PanelWarmupConfig
+) =>
+  req<WarmupStats[]>("/api/warmup/run", {
+    method: "POST",
+    body: JSON.stringify({ dry_run: dryRun, panel: panel ?? null, config: config ?? null }),
+  });
+
+export const fireNow = (
   order: OrderRequest,
   dryRun: boolean,
+  dispatchOrder: DispatchOrder,
   staggerMs: number
-): Promise<OrderResult[]> {
-  return invoke<OrderResult[]>("fire_now", { order, dryRun, staggerMs });
-}
+) =>
+  req<OrderResult[]>("/api/fire-now", {
+    method: "POST",
+    body: JSON.stringify({
+      order,
+      dry_run: dryRun,
+      dispatch_order: dispatchOrder,
+      stagger_ms: staggerMs,
+    }),
+  });
 
-export async function startSchedule(
-  order: OrderRequest,
-  config: ScheduleConfig
-): Promise<void> {
-  return invoke("start_schedule", { order, config });
-}
+export const startSchedule = (order: OrderRequest, config: ScheduleConfig) =>
+  req<void>("/api/schedule/start", {
+    method: "POST",
+    body: JSON.stringify({ order, config }),
+  });
 
-export async function stopSchedule(): Promise<void> {
-  return invoke("stop_schedule");
-}
+export const stopSchedule = () => req<void>("/api/schedule/stop", { method: "POST" });
 
-export async function cancelOrder(logId: string): Promise<string> {
-  return invoke<string>("cancel_order", { logId });
-}
+export const cancelOrder = (logId: string) =>
+  req<string>(`/api/logs/${encodeURIComponent(logId)}/cancel`, { method: "POST" });
+export const cancelAllOrders = () =>
+  req<number>("/api/logs/cancel-all", { method: "POST" });
+export const refreshQueueRanks = () =>
+  req<OrderResult[]>("/api/logs/refresh-ranks", { method: "POST" });
+export const listOrderLogs = () => req<OrderResult[]>("/api/logs");
+export const clearOrderLogs = () => req<void>("/api/logs", { method: "DELETE" });
+export const saveSettings = (settings: AppSettings) =>
+  req<AppSettings>("/api/settings", { method: "POST", body: JSON.stringify(settings) });
 
-export async function cancelAllOrders(): Promise<number> {
-  return invoke<number>("cancel_all_orders");
-}
-
-export async function refreshQueueRanks(): Promise<OrderResult[]> {
-  return invoke<OrderResult[]>("refresh_queue_ranks");
-}
-
-export async function listOrderLogs(): Promise<OrderResult[]> {
-  return invoke<OrderResult[]>("list_order_logs");
-}
-
-export async function clearOrderLogs(): Promise<void> {
-  return invoke("clear_order_logs");
-}
-
-export async function saveSettings(settings: AppSettings): Promise<AppSettings> {
-  return invoke<AppSettings>("save_settings", { settings });
-}
-
-export async function subscribeEvents(handlers: {
+export function subscribeEvents(handlers: {
   onOrderLog: (log: OrderResult) => void;
-  onHostRtt: (hosts: HostRttStatus[]) => void;
+  onWarmupStats: (stats: WarmupStats[]) => void;
   onScheduleEvent: (ev: Record<string, unknown>) => void;
-}): Promise<UnlistenFn[]> {
-  if (!isTauri()) return [];
-  const u1 = await listen<OrderResult>("order-log", (e) => handlers.onOrderLog(e.payload));
-  const u2 = await listen<HostRttStatus[]>("host-rtt", (e) => handlers.onHostRtt(e.payload));
-  const u3 = await listen<Record<string, unknown>>("schedule-event", (e) =>
-    handlers.onScheduleEvent(e.payload)
-  );
-  return [u1, u2, u3];
+}): () => void {
+  const es = new EventSource("/api/events");
+  es.onmessage = (e) => {
+    try {
+      const msg = JSON.parse(e.data);
+      if (msg.event === "order-log") handlers.onOrderLog(msg.data);
+      else if (msg.event === "warmup-stats") handlers.onWarmupStats(msg.data);
+      else if (msg.event === "schedule-event") handlers.onScheduleEvent(msg.data);
+    } catch {
+      // ignore parse error
+    }
+  };
+  return () => es.close();
 }

@@ -2,7 +2,8 @@ export type MofidPanel = "easy_trader" | "mofid_online" | "hamrah_plus";
 export type OrderSide = "buy" | "sell";
 export type OrderValidity = "day" | "good_till_cancel" | "fill_and_kill";
 export type TokenHealth = "missing" | "valid" | "expiring_soon" | "expired";
-export type WarmupMethod = "HEAD" | "GET" | "OPTIONS";
+export type WarmupMethod = "OPTIONS" | "HEAD" | "GET";
+export type DispatchOrder = "priority" | "randomize";
 
 export interface AccountOrderOverride {
   symbol_isin: string;
@@ -17,6 +18,9 @@ export interface Account {
   title: string;
   owner_group: string;
   panel: MofidPanel;
+  username: string;
+  has_password: boolean;
+  priority: number;
   active_today: boolean;
   active_tomorrow: boolean;
   has_token: boolean;
@@ -27,6 +31,11 @@ export interface Account {
   order_override: AccountOrderOverride | null;
   created_at: string;
 }
+
+export type LoginOutcome =
+  | { status: "authenticated"; token: string; cookie_header: string | null; message: string }
+  | { status: "captcha_required"; captcha_image_base64: string; message: string }
+  | { status: "failed"; message: string };
 
 export interface OrderRequest {
   symbol_isin: string;
@@ -50,21 +59,45 @@ export interface SymbolInfo {
   source: string;
 }
 
-export interface WarmupConfig {
+export interface PanelWarmupConfig {
+  panel: MofidPanel;
   enabled: boolean;
   method: WarmupMethod;
+  endpoint_path: string;
+  use_auth_token: boolean;
   before_ms: number;
   timeout_ms: number;
+  concurrent_probes: number;
+}
+
+export interface WarmupStats {
+  panel: MofidPanel;
+  label_fa: string;
+  endpoint: string;
+  method: WarmupMethod;
+  total_requests: number;
+  succeeded: number;
+  response_rate_pct: number;
+  last_rtt_ms: number | null;
+  avg_rtt_ms: number | null;
+  min_rtt_ms: number | null;
+  last_http_status: number | null;
+  reachable: boolean;
+  checked_at: string;
+  detail: string;
 }
 
 export interface ScheduleConfig {
-  target_time: string;
+  start_time: string;
+  end_time: string;
   dry_run: boolean;
   rtt_compensation_ms: number;
-  burst_count: number;
+  burst_enabled: boolean;
   burst_interval_ms: number;
+  max_waves: number;
+  dispatch_order: DispatchOrder;
   stagger_ms: number;
-  warmup: WarmupConfig;
+  warmup_before_fire: boolean;
 }
 
 export interface OrderResult {
@@ -100,23 +133,12 @@ export interface NtpSyncResult {
   detail: string;
 }
 
-export interface HostRttStatus {
-  host_group: string;
-  label_fa: string;
-  endpoint: string;
-  rtt_ms: number | null;
-  reachable: boolean;
-  http_status: number | null;
-  checked_at: string;
-  detail: string;
-}
-
 export interface AppSettings {
   ntp_server: string;
   hamrah_order_from: string;
   default_dry_run: boolean;
   lock_enabled: boolean;
-  warmup: WarmupConfig;
+  panel_warmups: PanelWarmupConfig[];
 }
 
 export interface BootstrapState {
@@ -126,7 +148,7 @@ export interface BootstrapState {
   accounts: Account[];
   settings: AppSettings;
   ntp_status: NtpSyncResult | null;
-  host_rtt: HostRttStatus[];
+  warmup_stats: WarmupStats[];
   logs: OrderResult[];
 }
 
@@ -135,6 +157,9 @@ export interface SaveAccountPayload {
   title: string;
   owner_group: string;
   panel: MofidPanel;
+  username: string;
+  raw_password?: string | null;
+  priority: number;
   active_today: boolean;
   active_tomorrow: boolean;
   buying_power: number;

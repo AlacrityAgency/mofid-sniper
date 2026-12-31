@@ -1,6 +1,7 @@
 import React, { useState } from "react";
 import {
   KeyRound,
+  LogIn,
   Plus,
   RefreshCw,
   Trash2,
@@ -13,15 +14,18 @@ import {
 import {
   PANEL_META,
   type Account,
+  type LoginOutcome,
   type MofidPanel,
-  type OrderSide,
   type SaveAccountPayload,
 } from "../types";
 
 interface Props {
   accounts: Account[];
+  dryRun: boolean;
   onSaveAccount: (payload: SaveAccountPayload) => Promise<void>;
   onUpdateToken: (accountId: string, token: string) => Promise<void>;
+  onLoginAccount: (accountId: string, captchaCode?: string) => Promise<LoginOutcome>;
+  onLoginAll: () => Promise<void>;
   onToggleQueue: (accountId: string, today: boolean, tomorrow: boolean) => Promise<void>;
   onRollover: () => Promise<void>;
   onDeleteAccount: (accountId: string) => Promise<void>;
@@ -39,8 +43,11 @@ function formatTtl(secs: number): string {
 
 export const AccountsView: React.FC<Props> = ({
   accounts,
+  dryRun,
   onSaveAccount,
   onUpdateToken,
+  onLoginAccount,
+  onLoginAll,
   onToggleQueue,
   onRollover,
   onDeleteAccount,
@@ -52,31 +59,36 @@ export const AccountsView: React.FC<Props> = ({
   const [modalOpen, setModalOpen] = useState(false);
   const [tokenModalAcc, setTokenModalAcc] = useState<Account | null>(null);
   const [tokenInput, setTokenInput] = useState("");
+  const [captchaModal, setCaptchaModal] = useState<{
+    account: Account;
+    image: string;
+    message: string;
+  } | null>(null);
+  const [captchaCode, setCaptchaCode] = useState("");
 
-  // Add/Edit form state
+  // Add/Edit form
   const [editId, setEditId] = useState<string | null>(null);
   const [title, setTitle] = useState("");
   const [ownerGroup, setOwnerGroup] = useState("سبد اصلی");
   const [panel, setPanel] = useState<MofidPanel>("easy_trader");
+  const [username, setUsername] = useState("");
+  const [password, setPassword] = useState("");
+  const [priority, setPriority] = useState(1);
   const [activeToday, setActiveToday] = useState(true);
   const [activeTomorrow, setActiveTomorrow] = useState(true);
   const [rawToken, setRawToken] = useState("");
-  const [useOverride, setUseOverride] = useState(false);
-  const [ovSymbol, setOvSymbol] = useState("فولاد");
-  const [ovIsin, setOvIsin] = useState("IRO1FOLD0001");
-  const [ovSide, setOvSide] = useState<OrderSide>("buy");
-  const [ovPrice, setOvPrice] = useState(5120);
-  const [ovQty, setOvQty] = useState(5000);
 
   const openCreate = () => {
     setEditId(null);
     setTitle("");
     setOwnerGroup("سبد اصلی");
     setPanel("easy_trader");
+    setUsername("");
+    setPassword("");
+    setPriority(accounts.length + 1);
     setActiveToday(true);
     setActiveTomorrow(true);
     setRawToken("");
-    setUseOverride(false);
     setModalOpen(true);
   };
 
@@ -85,19 +97,12 @@ export const AccountsView: React.FC<Props> = ({
     setTitle(acc.title);
     setOwnerGroup(acc.owner_group);
     setPanel(acc.panel);
+    setUsername(acc.username || "");
+    setPassword("");
+    setPriority(acc.priority);
     setActiveToday(acc.active_today);
     setActiveTomorrow(acc.active_tomorrow);
     setRawToken("");
-    if (acc.order_override) {
-      setUseOverride(true);
-      setOvSymbol(acc.order_override.symbol_name);
-      setOvIsin(acc.order_override.symbol_isin);
-      setOvSide(acc.order_override.side);
-      setOvPrice(acc.order_override.price);
-      setOvQty(acc.order_override.quantity);
-    } else {
-      setUseOverride(false);
-    }
     setModalOpen(true);
   };
 
@@ -109,21 +114,30 @@ export const AccountsView: React.FC<Props> = ({
       title: title.trim(),
       owner_group: ownerGroup.trim() || "عمومی",
       panel,
+      username: username.trim(),
+      raw_password: password.trim() ? password.trim() : null,
+      priority,
       active_today: activeToday,
       active_tomorrow: activeTomorrow,
       buying_power: 0,
       raw_token: rawToken.trim() ? rawToken.trim() : null,
-      order_override: useOverride
-        ? {
-            symbol_isin: ovIsin.trim(),
-            symbol_name: ovSymbol.trim(),
-            side: ovSide,
-            price: ovPrice,
-            quantity: ovQty,
-          }
-        : null,
+      order_override: null,
     });
     setModalOpen(false);
+  };
+
+  const handleSingleLogin = async (acc: Account, cap?: string) => {
+    const res = await onLoginAccount(acc.id, cap);
+    if (res.status === "captcha_required") {
+      setCaptchaModal({
+        account: acc,
+        image: res.captcha_image_base64,
+        message: res.message,
+      });
+      setCaptchaCode("");
+    } else {
+      setCaptchaModal(null);
+    }
   };
 
   const filtered = accounts.filter((a) => {
@@ -133,6 +147,7 @@ export const AccountsView: React.FC<Props> = ({
       return (
         a.title.toLowerCase().includes(q) ||
         a.owner_group.toLowerCase().includes(q) ||
+        a.username.toLowerCase().includes(q) ||
         PANEL_META[a.panel].label.includes(q)
       );
     }
@@ -160,7 +175,7 @@ export const AccountsView: React.FC<Props> = ({
             type="text"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="جستجوی اکانت یا سبد..."
+            placeholder="جستجوی اکانت یا نام کاربری..."
             className="glass-input text-xs w-48"
           />
         </div>
@@ -169,9 +184,17 @@ export const AccountsView: React.FC<Props> = ({
           <button
             type="button"
             disabled={busy || accounts.length === 0}
+            onClick={onLoginAll}
+            className="px-3.5 py-2 rounded-xl text-xs font-bold bg-[var(--accent-emerald-soft)] text-[var(--accent-emerald)] hover:brightness-110 flex items-center gap-1.5"
+          >
+            <LogIn className="w-4 h-4" />
+            ورود همه اکانت‌های فعال {dryRun ? "(شبیه‌ساز)" : "(زنده)"}
+          </button>
+          <button
+            type="button"
+            disabled={busy || accounts.length === 0}
             onClick={onRollover}
-            className="px-3.5 py-2 rounded-xl text-xs font-semibold glass-tile hover:border-[var(--accent-sky)] flex items-center gap-1.5"
-            title="وضعیت صف فردای تمام اکانت‌ها را به صف امروز اعمال می‌کند"
+            className="px-3 py-2 rounded-xl text-xs font-semibold glass-tile hover:border-[var(--accent-sky)] flex items-center gap-1.5"
           >
             <CalendarClock className="w-4 h-4 text-[var(--accent-sky)]" />
             اعمال صف فردا به امروز
@@ -180,10 +203,10 @@ export const AccountsView: React.FC<Props> = ({
             type="button"
             disabled={busy}
             onClick={onSeedDemo}
-            className="px-3.5 py-2 rounded-xl text-xs font-semibold glass-tile hover:border-[var(--accent-amber)] flex items-center gap-1.5"
+            className="px-3 py-2 rounded-xl text-xs font-semibold glass-tile hover:border-[var(--accent-amber)] flex items-center gap-1.5"
           >
             <Users className="w-4 h-4 text-[var(--accent-amber)]" />
-            ساخت ۲۰ اکانت نمونه تست
+            ۲۰ اکانت تست
           </button>
           <button
             type="button"
@@ -201,9 +224,9 @@ export const AccountsView: React.FC<Props> = ({
         {filtered.length === 0 ? (
           <div className="py-16 px-6 text-center">
             <Users className="w-10 h-10 text-[var(--text-muted)] mx-auto mb-3 opacity-60" />
-            <div className="font-bold text-sm">هنوز اکانتی در این بخش ثبت نشده است</div>
+            <div className="font-bold text-sm">هنوز اکانتی ثبت نشده است</div>
             <p className="text-xs text-[var(--text-muted)] mt-1 max-w-md mx-auto">
-              می‌توانید با دکمه «افزودن اکانت» اکانت‌های واقعی کارگزاری مفید را تعریف کنید یا برای تست سریع مرحله ۱، ۲۰ اکانت نمونه بسازید.
+              ابتدا روی «افزودن اکانت» کلیک کنید و نام کاربری، رمز عبور و پنل مفید را وارد کنید؛ سپس دکمه «ورود» را بزنید و کاربر را در صف ارسال امروز قرار دهید.
             </p>
           </div>
         ) : (
@@ -211,13 +234,13 @@ export const AccountsView: React.FC<Props> = ({
             <table className="w-full text-right text-xs">
               <thead>
                 <tr className="border-b border-[var(--glass-border)] text-[var(--text-muted)]">
-                  <th className="py-3.5 px-4 font-semibold">نام اکانت و سبد</th>
+                  <th className="py-3.5 px-3 font-semibold text-center">اولویت</th>
+                  <th className="py-3.5 px-4 font-semibold">نام اکانت و نام کاربری</th>
                   <th className="py-3.5 px-3 font-semibold">پنل مفید</th>
-                  <th className="py-3.5 px-3 font-semibold">وضعیت توکن (اعتبار ۶ ساعته)</th>
+                  <th className="py-3.5 px-3 font-semibold">وضعیت نشست و توکن (۶ ساعت)</th>
                   <th className="py-3.5 px-3 font-semibold text-center">صف امروز</th>
                   <th className="py-3.5 px-3 font-semibold text-center">صف فردا</th>
-                  <th className="py-3.5 px-3 font-semibold">سفارش اختصاصی</th>
-                  <th className="py-3.5 px-4 font-semibold text-left">عملیات</th>
+                  <th className="py-3.5 px-4 font-semibold text-left">ورود و عملیات</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[var(--glass-border)]">
@@ -231,16 +254,25 @@ export const AccountsView: React.FC<Props> = ({
                         : "bg-rose-500";
                   return (
                     <tr key={acc.id} className="hover:bg-[var(--glass-bg-subtle)] transition">
+                      <td className="py-3 px-3 text-center">
+                        <span className="tabular font-bold px-2 py-0.5 rounded-lg bg-[var(--glass-bg-subtle)]">
+                          {acc.priority}
+                        </span>
+                      </td>
                       <td className="py-3 px-4">
                         <div className="font-bold text-sm">{acc.title}</div>
-                        <div className="text-[11px] text-[var(--text-muted)]">{acc.owner_group}</div>
+                        <div className="text-[11px] text-[var(--text-muted)] flex items-center gap-2">
+                          <span className="tabular">{acc.username || "بدون نام کاربری"}</span>
+                          <span>·</span>
+                          <span>{acc.owner_group}</span>
+                        </div>
                       </td>
                       <td className="py-3 px-3">
                         <span className={`px-2.5 py-1 rounded-full font-semibold ${PANEL_META[acc.panel].badgeClass}`}>
                           {PANEL_META[acc.panel].label}
                         </span>
                       </td>
-                      <td className="py-3 px-3 min-w-[180px]">
+                      <td className="py-3 px-3 min-w-[175px]">
                         <div className="flex items-center justify-between text-[11px] mb-1">
                           <span className="flex items-center gap-1 font-medium">
                             {acc.token_health === "valid" ? (
@@ -249,7 +281,7 @@ export const AccountsView: React.FC<Props> = ({
                               <AlertTriangle className="w-3.5 h-3.5 text-amber-500" />
                             )}
                             {acc.token_health === "missing"
-                              ? "بدون توکن"
+                              ? "وارد نشده"
                               : acc.token_health === "expired"
                                 ? "منقضی شده"
                                 : formatTtl(acc.token_remaining_secs)}
@@ -290,36 +322,34 @@ export const AccountsView: React.FC<Props> = ({
                           <span className="w-5 h-5 rounded-full bg-white shadow-sm block" />
                         </button>
                       </td>
-                      <td className="py-3 px-3">
-                        {acc.order_override ? (
-                          <span className="text-[11px] px-2.5 py-1 rounded-lg bg-[var(--accent-sky-soft)] text-[var(--accent-sky)] font-medium">
-                            {acc.order_override.symbol_name} ·{" "}
-                            {acc.order_override.side === "buy" ? "خرید" : "فروش"}
-                          </span>
-                        ) : (
-                          <span className="text-[11px] text-[var(--text-muted)]">تابع فرم اصلی</span>
-                        )}
-                      </td>
                       <td className="py-3 px-4">
                         <div className="flex items-center justify-end gap-1.5">
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => handleSingleLogin(acc)}
+                            className="px-3 py-1.5 rounded-xl text-[11px] font-bold bg-[var(--accent-emerald-soft)] text-[var(--accent-emerald)] hover:brightness-110 flex items-center gap-1"
+                            title="ورود مستقیم با نام کاربری و رمز عبور (Mofid OIDC)"
+                          >
+                            <LogIn className="w-3.5 h-3.5" />
+                            ورود
+                          </button>
                           <button
                             type="button"
                             onClick={() => {
                               setTokenModalAcc(acc);
                               setTokenInput("");
                             }}
-                            className="p-2 rounded-xl glass-tile hover:border-[var(--accent-emerald)]"
-                            title="ثبت یا تمدید توکن Bearer"
-                            aria-label="ثبت یا تمدید توکن"
+                            className="p-2 rounded-xl glass-tile hover:border-[var(--accent-amber)]"
+                            title="تزریق دستی توکن Bearer"
                           >
-                            <KeyRound className="w-3.5 h-3.5 text-[var(--accent-emerald)]" />
+                            <KeyRound className="w-3.5 h-3.5 text-[var(--accent-amber)]" />
                           </button>
                           <button
                             type="button"
                             onClick={() => openEdit(acc)}
                             className="p-2 rounded-xl glass-tile hover:border-[var(--accent-sky)]"
                             title="ویرایش اکانت"
-                            aria-label="ویرایش اکانت"
                           >
                             <RefreshCw className="w-3.5 h-3.5 text-[var(--accent-sky)]" />
                           </button>
@@ -328,7 +358,6 @@ export const AccountsView: React.FC<Props> = ({
                             onClick={() => onDeleteAccount(acc.id)}
                             className="p-2 rounded-xl glass-tile hover:border-[var(--accent-rose)]"
                             title="حذف اکانت"
-                            aria-label="حذف اکانت"
                           >
                             <Trash2 className="w-3.5 h-3.5 text-[var(--accent-rose)]" />
                           </button>
@@ -361,36 +390,36 @@ export const AccountsView: React.FC<Props> = ({
                 type="button"
                 onClick={() => setModalOpen(false)}
                 className="p-1.5 rounded-xl hover:bg-[var(--glass-bg-subtle)]"
-                aria-label="بستن"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
-            <div className="grid grid-cols-2 gap-3">
-              <div>
+            <div className="grid grid-cols-3 gap-3">
+              <div className="col-span-2">
                 <label className="block text-xs text-[var(--text-secondary)] mb-1">نام نمایشی اکانت</label>
                 <input
                   required
                   value={title}
                   onChange={(e) => setTitle(e.target.value)}
                   className="glass-input w-full"
-                  placeholder="مثلاً: اکانت ۱ - ایزی‌تریدر"
+                  placeholder="مثلاً: کاربر ۱ - ایزی‌تریدر"
                 />
               </div>
               <div>
-                <label className="block text-xs text-[var(--text-secondary)] mb-1">گروه / نام کاربر</label>
+                <label className="block text-xs text-[var(--text-secondary)] mb-1">اولویت ارسال</label>
                 <input
-                  value={ownerGroup}
-                  onChange={(e) => setOwnerGroup(e.target.value)}
-                  className="glass-input w-full"
-                  placeholder="مثلاً: سبد اصلی"
+                  type="number"
+                  min={1}
+                  value={priority}
+                  onChange={(e) => setPriority(Number(e.target.value))}
+                  className="glass-input w-full tabular"
                 />
               </div>
             </div>
 
             <div>
-              <label className="block text-xs text-[var(--text-secondary)] mb-1.5">انتخاب پنل کارگزاری مفید</label>
+              <label className="block text-xs text-[var(--text-secondary)] mb-1.5">پنل کارگزاری مفید</label>
               <div className="grid grid-cols-3 gap-2">
                 {(["easy_trader", "mofid_online", "hamrah_plus"] as const).map((p) => (
                   <button
@@ -409,17 +438,47 @@ export const AccountsView: React.FC<Props> = ({
               </div>
             </div>
 
-            <div>
-              <label className="block text-xs text-[var(--text-secondary)] mb-1">
-                توکن Bearer (اختیاری؛ با AES-256-GCM رمزنگاری می‌شود)
-              </label>
-              <input
-                type="password"
-                value={rawToken}
-                onChange={(e) => setRawToken(e.target.value)}
-                className="glass-input w-full tabular"
-                placeholder={editId ? "برای حفظ توکن قبلی خالی بگذارید" : "Bearer eyJhbGci..."}
-              />
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs text-[var(--text-secondary)] mb-1">نام کاربری (کد ملی / یوزرنیم)</label>
+                <input
+                  value={username}
+                  onChange={(e) => setUsername(e.target.value)}
+                  className="glass-input w-full tabular"
+                  placeholder="نام کاربری مفید"
+                />
+              </div>
+              <div>
+                <label className="block text-xs text-[var(--text-secondary)] mb-1">رمز عبور (رمزنگاری AES-256)</label>
+                <input
+                  type="password"
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  className="glass-input w-full tabular"
+                  placeholder={editId ? "برای حفظ رمز قبلی خالی بگذارید" : "رمز عبور مفید"}
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs text-[var(--text-secondary)] mb-1">گروه / سبد</label>
+                <input
+                  value={ownerGroup}
+                  onChange={(e) => setOwnerGroup(e.target.value)}
+                  className="glass-input w-full"
+                />
+              </div>
+              <div>
+                <label className="block text-xs text-[var(--text-secondary)] mb-1">توکن دستی (اختیاری)</label>
+                <input
+                  type="password"
+                  value={rawToken}
+                  onChange={(e) => setRawToken(e.target.value)}
+                  className="glass-input w-full tabular"
+                  placeholder="Bearer ..."
+                />
+              </div>
             </div>
 
             <div className="flex items-center gap-6 text-xs">
@@ -429,7 +488,7 @@ export const AccountsView: React.FC<Props> = ({
                   checked={activeToday}
                   onChange={(e) => setActiveToday(e.target.checked)}
                 />
-                فعال در صف امروز
+                قرار گرفتن در صف ارسال امروز
               </label>
               <label className="flex items-center gap-2">
                 <input
@@ -439,48 +498,6 @@ export const AccountsView: React.FC<Props> = ({
                 />
                 فعال برای صف فردا
               </label>
-            </div>
-
-            {/* Per-account multi-symbol override */}
-            <div className="glass-tile rounded-2xl p-3.5">
-              <label className="flex items-center gap-2 text-xs font-semibold">
-                <input
-                  type="checkbox"
-                  checked={useOverride}
-                  onChange={(e) => setUseOverride(e.target.checked)}
-                />
-                ارسال نماد اختصاصی برای این اکانت (اجرای هم‌زمان چندنمادی)
-              </label>
-              {useOverride && (
-                <div className="grid grid-cols-2 gap-2.5 mt-3">
-                  <input
-                    value={ovSymbol}
-                    onChange={(e) => setOvSymbol(e.target.value)}
-                    placeholder="نام نماد (فولاد)"
-                    className="glass-input text-xs"
-                  />
-                  <input
-                    value={ovIsin}
-                    onChange={(e) => setOvIsin(e.target.value)}
-                    placeholder="کد ISIN (IRO1FOLD0001)"
-                    className="glass-input text-xs tabular"
-                  />
-                  <input
-                    type="number"
-                    value={ovPrice}
-                    onChange={(e) => setOvPrice(Number(e.target.value))}
-                    placeholder="قیمت"
-                    className="glass-input text-xs tabular"
-                  />
-                  <input
-                    type="number"
-                    value={ovQty}
-                    onChange={(e) => setOvQty(Number(e.target.value))}
-                    placeholder="حجم"
-                    className="glass-input text-xs tabular"
-                  />
-                </div>
-              )}
             </div>
 
             <div className="flex justify-end gap-2 pt-2">
@@ -502,7 +519,7 @@ export const AccountsView: React.FC<Props> = ({
         </div>
       )}
 
-      {/* Quick Token Paste Modal */}
+      {/* Manual Token Paste Modal */}
       {tokenModalAcc && (
         <div
           className="fixed inset-0 z-50 bg-black/55 backdrop-blur-sm flex items-center justify-center p-4"
@@ -510,18 +527,17 @@ export const AccountsView: React.FC<Props> = ({
         >
           <div className="glass-strong rounded-3xl p-6 w-full max-w-md flex flex-col gap-4">
             <div className="flex items-center justify-between">
-              <h3 className="text-base font-bold">ثبت توکن امن · {tokenModalAcc.title}</h3>
+              <h3 className="text-base font-bold">ثبت دستی توکن · {tokenModalAcc.title}</h3>
               <button
                 type="button"
                 onClick={() => setTokenModalAcc(null)}
                 className="p-1.5 rounded-xl hover:bg-[var(--glass-bg-subtle)]"
-                aria-label="بستن"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
             <p className="text-xs text-[var(--text-muted)]">
-              توکن Bearer این پنل را وارد کنید. توکن به‌صورت رمزنگاری‌شده (AES-256-GCM) ذخیره شده و تایمر اعتبار ۶ ساعته (21600 ثانیه) آن فعال می‌شود.
+              توکن Bearer این پنل را وارد کنید تا با AES-256-GCM ذخیره و تایمر ۶ ساعته آن فعال شود.
             </p>
             <textarea
               rows={3}
@@ -546,7 +562,45 @@ export const AccountsView: React.FC<Props> = ({
                 }}
                 className="px-5 py-2 rounded-xl text-xs font-bold text-white bg-gradient-to-l from-emerald-500 to-teal-500"
               >
-                ذخیره و شروع شمارش ۶ ساعته
+                ذخیره توکن
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* CAPTCHA Challenge Modal if Mofid OIDC requests one */}
+      {captchaModal && (
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="glass-strong rounded-3xl p-6 w-full max-w-sm flex flex-col gap-4 text-center">
+            <h3 className="text-base font-bold">کد امنیتی ورود · {captchaModal.account.title}</h3>
+            <p className="text-xs text-[var(--text-muted)]">{captchaModal.message}</p>
+            <img
+              src={captchaModal.image}
+              alt="کد امنیتی مفید"
+              className="mx-auto rounded-xl border border-[var(--glass-border)] bg-white p-1 max-h-24"
+            />
+            <input
+              autoFocus
+              value={captchaCode}
+              onChange={(e) => setCaptchaCode(e.target.value)}
+              placeholder="کد تصویر را وارد کنید..."
+              className="glass-input w-full text-center tabular text-base font-bold"
+            />
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setCaptchaModal(null)}
+                className="px-4 py-2 rounded-xl text-xs glass-tile"
+              >
+                انصراف
+              </button>
+              <button
+                type="button"
+                onClick={() => handleSingleLogin(captchaModal.account, captchaCode)}
+                className="px-5 py-2 rounded-xl text-xs font-bold text-white bg-gradient-to-l from-emerald-500 to-teal-500"
+              >
+                تایید و ورود
               </button>
             </div>
           </div>

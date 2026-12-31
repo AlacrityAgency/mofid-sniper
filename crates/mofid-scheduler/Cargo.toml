@@ -10,3 +10,4 @@ mofid-adapters = { path = "../mofid-adapters" }
 tokio.workspace = true
 serde.workspace = true
 chrono.workspace = true
+rand.workspace = true

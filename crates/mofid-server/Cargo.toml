@@ -1,0 +1,24 @@
+[package]
+name = "mofid-server"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "mofid-sniper"
+path = "src/main.rs"
+
+[dependencies]
+mofid-core = { path = "../mofid-core" }
+mofid-storage = { path = "../mofid-storage" }
+mofid-adapters = { path = "../mofid-adapters" }
+mofid-scheduler = { path = "../mofid-scheduler" }
+axum.workspace = true
+tokio.workspace = true
+tokio-stream.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+rust-embed.workspace = true
+mime_guess.workspace = true
+chrono.workspace = true
+uuid.workspace = true
