@@ -8,7 +8,7 @@ use axum::{
     routing::{delete, get, post},
     Json, Router,
 };
-use mofid_adapters::ProviderRegistry;
+use mofid_adapters::{ProviderRegistry, TsetmcClient};
 use mofid_core::{
     Account, AccountOrderOverride, AppSettings, DispatchOrder, LoginOutcome, MofidPanel,
     NtpSyncResult, OrderRequest, OrderResult, PanelWarmupConfig, ScheduleConfig, SymbolInfo,
@@ -35,6 +35,7 @@ struct UiAssets;
 struct AppState {
     db: VaultDb,
     registry: Arc<ProviderRegistry>,
+    tsetmc: Arc<TsetmcClient>,
     scheduler: SniperScheduler,
     ntp_status: Arc<RwLock<Option<NtpSyncResult>>>,
     warmup_stats: Arc<RwLock<Vec<WarmupStats>>>,
@@ -441,32 +442,110 @@ async fn api_search_symbols(
     State(state): State<AppState>,
     Query(q): Query<SearchQuery>,
 ) -> Json<Vec<SymbolInfo>> {
-    let first_tok = state.db.list_accounts().ok().and_then(|list| {
-        list.into_iter()
-            .find(|a| a.has_token)
-            .and_then(|a| state.db.get_decrypted_token(&a.id).ok().flatten())
-    });
-    let prov = state.registry.get(MofidPanel::MofidOnline);
-    Json(
-        prov.search_symbols(q.q.as_deref().unwrap_or(""), first_tok.as_deref())
-            .await,
-    )
+    let query = q.q.unwrap_or_default();
+    let trimmed = query.trim();
+
+    // 1. Live TSETMC search (all ~1,000+ Iranian symbols, works 24/7 even without Mofid token)
+    let mut live_list = if !trimmed.is_empty() {
+        state.tsetmc.search_symbols(trimmed).await
+    } else {
+        Vec::new()
+    };
+
+    // 2. Also query Mofid ApiGateway if we have a logged-in token and TSETMC returned nothing
+    if live_list.is_empty() && !trimmed.is_empty() {
+        let first_tok = state.db.list_accounts().ok().and_then(|list| {
+            list.into_iter()
+                .find(|a| a.has_token)
+                .and_then(|a| state.db.get_decrypted_token(&a.id).ok().flatten())
+        });
+        let prov = state.registry.get(MofidPanel::MofidOnline);
+        live_list = prov.search_symbols(trimmed, first_tok.as_deref()).await;
+    }
+
+    // Persist newly discovered symbols into local SQLite cache
+    if !live_list.is_empty() {
+        let _ = state.db.upsert_symbols_cache(&live_list);
+    }
+
+    // 3. Merge with local SQLite cache (instant offline resilience)
+    let cached = state.db.search_symbols_cache(trimmed, 40).unwrap_or_default();
+    let mut merged: Vec<SymbolInfo> = Vec::new();
+    for item in live_list.into_iter().chain(cached.into_iter()) {
+        if !merged.iter().any(|x| x.isin.eq_ignore_ascii_case(&item.isin)) {
+            merged.push(item);
+        }
+        if merged.len() >= 40 {
+            break;
+        }
+    }
+    Json(merged)
 }
 
 async fn api_symbol_info(
     State(state): State<AppState>,
     Path(isin): Path<String>,
 ) -> Json<Option<SymbolInfo>> {
+    let cached = state.db.get_symbol_cache(&isin).ok().flatten();
+    let mut ins_code = cached.as_ref().and_then(|c| c.ins_code.clone());
+    let fallback_name = cached
+        .as_ref()
+        .map(|c| c.name.clone())
+        .unwrap_or_else(|| isin.clone());
+
+    // Resolve ins_code via live TSETMC search if not yet cached
+    if ins_code.is_none() {
+        let found = state.tsetmc.search_symbols(&fallback_name).await;
+        if let Some(m) = found
+            .iter()
+            .find(|s| s.isin.eq_ignore_ascii_case(&isin))
+            .or_else(|| found.first())
+        {
+            ins_code = m.ins_code.clone();
+        }
+    }
+
+    // 1. Live TSETMC real-time detail (exact today's floor, ceiling, last price & max order volume)
+    if let Some(ref ic) = ins_code {
+        if let Some(live) = state
+            .tsetmc
+            .fetch_live_detail(ic, &isin, &fallback_name)
+            .await
+        {
+            let _ = state.db.upsert_symbols_cache(&[live.clone()]);
+            return Json(Some(live));
+        }
+    }
+
+    // 2. Live Mofid FullInfo fallback
     let first_tok = state.db.list_accounts().ok().and_then(|list| {
         list.into_iter()
             .find(|a| a.has_token)
             .and_then(|a| state.db.get_decrypted_token(&a.id).ok().flatten())
     });
     let prov = state.registry.get(MofidPanel::MofidOnline);
-    Json(
-        prov.fetch_symbol_full_info(&isin, first_tok.as_deref())
-            .await,
-    )
+    if let Some(mofid_info) = prov.fetch_symbol_full_info(&isin, first_tok.as_deref()).await {
+        let _ = state.db.upsert_symbols_cache(&[mofid_info.clone()]);
+        return Json(Some(mofid_info));
+    }
+
+    Json(cached)
+}
+
+async fn api_sync_symbols(
+    State(state): State<AppState>,
+) -> Json<serde_json::Value> {
+    let list = state.tsetmc.fetch_market_watch().await;
+    let synced = if !list.is_empty() {
+        state.db.upsert_symbols_cache(&list).unwrap_or(0)
+    } else {
+        0
+    };
+    let total_cached = state.db.count_symbols_cache();
+    Json(serde_json::json!({
+        "synced": synced,
+        "total_cached": total_cached
+    }))
 }
 
 async fn api_sync_ntp(
@@ -810,12 +889,26 @@ async fn main() {
         .expect("خطا در باز کردن پایگاه داده محلی");
     let settings = db.get_settings().unwrap_or_default();
     let registry = Arc::new(ProviderRegistry::new(settings.hamrah_order_from.clone()));
+    let tsetmc = Arc::new(TsetmcClient::new());
     let scheduler = SniperScheduler::new(Arc::clone(&registry));
     let (events_tx, _) = broadcast::channel(512);
+
+    // Background live sync of all ~1,000+ TSETMC symbols into local SQLite cache on startup
+    {
+        let db_bg = db.clone();
+        let tsetmc_bg = Arc::clone(&tsetmc);
+        tokio::spawn(async move {
+            let list = tsetmc_bg.fetch_market_watch().await;
+            if !list.is_empty() {
+                let _ = db_bg.upsert_symbols_cache(&list);
+            }
+        });
+    }
 
     let state = AppState {
         db,
         registry,
+        tsetmc,
         scheduler,
         ntp_status: Arc::new(RwLock::new(None)),
         warmup_stats: Arc::new(RwLock::new(Vec::new())),
@@ -840,6 +933,7 @@ async fn main() {
         .route("/api/accounts/{id}/queue", post(api_set_daily_queue))
         .route("/api/accounts/{id}/override", post(api_set_override))
         .route("/api/symbols/search", get(api_search_symbols))
+        .route("/api/symbols/sync", post(api_sync_symbols))
         .route("/api/symbols/{isin}", get(api_symbol_info))
         .route("/api/ntp/sync", post(api_sync_ntp))
         .route("/api/warmup/run", post(api_run_warmup))

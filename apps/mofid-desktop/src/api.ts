@@ -93,6 +93,8 @@ export const searchSymbols = (query: string) =>
   req<SymbolInfo[]>(`/api/symbols/search?q=${encodeURIComponent(query)}`);
 export const getSymbolInfo = (isin: string) =>
   req<SymbolInfo | null>(`/api/symbols/${encodeURIComponent(isin)}`);
+export const syncSymbols = () =>
+  req<{ synced: number; total_cached: number }>("/api/symbols/sync", { method: "POST" });
 
 export const syncNtp = (server?: string) =>
   req<NtpSyncResult>("/api/ntp/sync", {

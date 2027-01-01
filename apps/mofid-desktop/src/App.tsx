@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import {
   Activity,
+  BookOpen,
   Crosshair,
   Flame,
   Lock,
@@ -12,6 +13,7 @@ import {
 } from "lucide-react";
 import * as api from "./api";
 import { AccountsView } from "./components/AccountsView";
+import { HelpView } from "./components/HelpView";
 import { LiveLogsView } from "./components/LiveLogsView";
 import { NetworkVaultView } from "./components/NetworkVaultView";
 import { SniperDesk } from "./components/SniperDesk";
@@ -31,7 +33,7 @@ import type {
   WarmupStats,
 } from "./types";
 
-type TabId = "accounts" | "sniper" | "logs" | "network";
+type TabId = "accounts" | "sniper" | "logs" | "network" | "help";
 
 const DEFAULT_SETTINGS: AppSettings = {
   ntp_server: "ir.pool.ntp.org",
@@ -226,6 +228,7 @@ export default function App() {
     { id: "sniper", label: "۲. میز کار و ارسال", icon: <Crosshair className="w-4 h-4" />, badge: activeTodayCount },
     { id: "logs", label: "۳. گزارش زنده و لغو", icon: <Activity className="w-4 h-4" />, badge: logs.length },
     { id: "network", label: "۴. گرم‌کن و امنیت", icon: <Flame className="w-4 h-4" /> },
+    { id: "help", label: "۵. راهنما و اصطلاحات", icon: <BookOpen className="w-4 h-4" /> },
   ];
 
   return (
@@ -485,9 +488,10 @@ export default function App() {
                 runAction(async () => {
                   const list = await api.setAccountOverride(accountId, ov);
                   setAccounts(list);
-                  showBanner("ok", ov ? "سفارش اختصاصی کاربر ذخیره شد." : "کاربر به قالب اصلی بازگشت.");
+                  showBanner("ok", ov ? "سفارش اختصاصی کاربر محاسبه و ذخیره شد." : "سفارش این کاربر پاک شد.");
                 })
               }
+              onNotify={showBanner}
             />
           )}
 
@@ -561,6 +565,7 @@ export default function App() {
               }
             />
           )}
+          {tab === "help" && <HelpView />}
         </main>
       </div>
     </div>

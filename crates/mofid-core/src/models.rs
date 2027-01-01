@@ -232,6 +232,8 @@ pub struct OrderRequest {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SymbolInfo {
     pub isin: String,
+    #[serde(default)]
+    pub ins_code: Option<String>,
     pub name: String,
     pub title: String,
     pub low_allowed_price: i64,

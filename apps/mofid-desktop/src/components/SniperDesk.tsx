@@ -12,7 +12,8 @@ import {
   Shuffle,
   ListOrdered,
   Save,
-  RotateCcw,
+  Trash2,
+  RefreshCw,
 } from "lucide-react";
 import * as api from "../api";
 import {
@@ -36,6 +37,7 @@ interface Props {
   onStopSchedule: () => Promise<void>;
   onWarmupAll: () => Promise<void>;
   onSaveAccountOverride: (accountId: string, ov: AccountOrderOverride | null) => Promise<void>;
+  onNotify: (kind: "ok" | "err", text: string) => void;
   busy: boolean;
 }
 
@@ -62,27 +64,19 @@ export const SniperDesk: React.FC<Props> = ({
   onStopSchedule,
   onWarmupAll,
   onSaveAccountOverride,
+  onNotify,
   busy,
 }) => {
-  const [query, setQuery] = useState("فولاد");
+  const [query, setQuery] = useState("");
   const [results, setResults] = useState<SymbolInfo[]>([]);
   const [dropdownOpen, setDropdownOpen] = useState(false);
-  const [selectedSymbol, setSelectedSymbol] = useState<SymbolInfo>({
-    isin: "IRO1FOLD0001",
-    name: "فولاد",
-    title: "فولاد مبارکه اصفهان",
-    low_allowed_price: 4820,
-    high_allowed_price: 5120,
-    last_price: 4970,
-    min_buy_volume: 1,
-    max_buy_volume: 200000,
-    state_code: "مجاز",
-    source: "catalog",
-  });
+  const [loadingSymbol, setLoadingSymbol] = useState(false);
+  const [syncingSymbols, setSyncingSymbols] = useState(false);
+  const [selectedSymbol, setSelectedSymbol] = useState<SymbolInfo | null>(null);
 
   const [side, setSide] = useState<OrderSide>("buy");
-  const [price, setPrice] = useState<number>(5120);
-  const [quantity, setQuantity] = useState<number>(10000);
+  const [price, setPrice] = useState<number>(0);
+  const [quantity, setQuantity] = useState<number>(0);
 
   // Start / End time & Async Fire-and-Forget Burst controls
   const [startTime, setStartTime] = useState<string>("08:44:59.950");
@@ -95,8 +89,9 @@ export const SniperDesk: React.FC<Props> = ({
   const [dispatchOrder, setDispatchOrder] = useState<DispatchOrder>("priority");
   const [warmupBeforeFire, setWarmupBeforeFire] = useState<boolean>(true);
 
-  // Inline per-account order editor drafts
-  const [drafts, setDrafts] = useState<Record<string, AccountOrderOverride>>({});
+  // Per-account side & amount (Million Toman) inputs — all rows start clean & empty until saved!
+  const [rowSides, setRowSides] = useState<Record<string, OrderSide>>({});
+  const [rowAmountsMt, setRowAmountsMt] = useState<Record<string, string>>({});
 
   useEffect(() => {
     let active = true;
@@ -105,7 +100,7 @@ export const SniperDesk: React.FC<Props> = ({
         const list = await api.searchSymbols(query);
         if (active) setResults(list);
       } catch {
-        // ignore
+        // ignore transient network glitch
       }
     }, 180);
     return () => {
@@ -114,49 +109,98 @@ export const SniperDesk: React.FC<Props> = ({
     };
   }, [query]);
 
+  const handleSyncAllSymbols = async () => {
+    setSyncingSymbols(true);
+    try {
+      const res = await api.syncSymbols();
+      onNotify(
+        "ok",
+        `لیست نمادهای بورس از TSETMC به‌روزرسانی شد (${formatNum(res.total_cached)} نماد ذخیره محلی).`
+      );
+      const refreshed = await api.searchSymbols(query);
+      setResults(refreshed);
+    } catch (err) {
+      onNotify("err", String(err));
+    } finally {
+      setSyncingSymbols(false);
+    }
+  };
+
   const handleSelectSymbol = async (sym: SymbolInfo) => {
     setSelectedSymbol(sym);
     setQuery(sym.name);
     setDropdownOpen(false);
-    const preferred = side === "buy" ? sym.high_allowed_price : sym.low_allowed_price;
-    if (preferred > 0) setPrice(preferred);
+    setLoadingSymbol(true);
     try {
       const full = await api.getSymbolInfo(sym.isin);
-      if (full) {
-        setSelectedSymbol(full);
-        const p = side === "buy" ? full.high_allowed_price : full.low_allowed_price;
-        if (p > 0) setPrice(p);
-      }
+      const target = full ?? sym;
+      setSelectedSymbol(target);
+      const p =
+        side === "buy"
+          ? target.high_allowed_price || target.last_price
+          : target.low_allowed_price || target.last_price;
+      if (p > 0) setPrice(p);
+      if (target.max_buy_volume > 0) setQuantity(target.max_buy_volume);
     } catch {
-      // keep initial
+      const p =
+        side === "buy"
+          ? sym.high_allowed_price || sym.last_price
+          : sym.low_allowed_price || sym.last_price;
+      if (p > 0) setPrice(p);
+    } finally {
+      setLoadingSymbol(false);
     }
   };
 
   const activeToday = accounts.filter((a) => a.active_today);
+
   const currentOrder: OrderRequest = {
-    symbol_isin: selectedSymbol.isin,
-    symbol_name: selectedSymbol.name,
+    symbol_isin: selectedSymbol?.isin ?? "",
+    symbol_name: selectedSymbol?.name ?? "",
     side,
     price,
     quantity,
     validity: "day",
   };
 
-  const getRowDraft = (acc: Account): AccountOrderOverride => {
-    if (drafts[acc.id]) return drafts[acc.id];
-    if (acc.order_override) return acc.order_override;
-    return {
+  const handleSaveRow = async (acc: Account) => {
+    if (!selectedSymbol) {
+      onNotify("err", "ابتدا در کادر بالا یک نماد را جستجو و انتخاب کنید.");
+      return;
+    }
+    const chosenSide: OrderSide = rowSides[acc.id] ?? acc.order_override?.side ?? side;
+    const targetPrice =
+      chosenSide === "buy"
+        ? selectedSymbol.high_allowed_price || price || selectedSymbol.last_price
+        : selectedSymbol.low_allowed_price || price || selectedSymbol.last_price;
+
+    if (!targetPrice || targetPrice <= 0) {
+      onNotify("err", "قیمت مجاز برای این نماد دریافت نشده است؛ لطفاً قیمت را در کادر بالا بررسی کنید.");
+      return;
+    }
+
+    const rawAmt = (rowAmountsMt[acc.id] ?? "").trim();
+    const parsedAmtMt = Number(rawAmt);
+    let computedQty: number;
+    if (rawAmt !== "" && Number.isFinite(parsedAmtMt) && parsedAmtMt > 0) {
+      // Million Toman -> Rial: 1 Million Toman = 10,000,000 Rial
+      const rials = parsedAmtMt * 10_000_000;
+      computedQty = Math.max(1, Math.floor(rials / targetPrice));
+    } else {
+      // Empty amount -> Maximum allowed order quantity for this symbol
+      computedQty =
+        selectedSymbol.max_buy_volume > 0 ? selectedSymbol.max_buy_volume : Math.max(1, quantity);
+    }
+
+    await onSaveAccountOverride(acc.id, {
       symbol_isin: selectedSymbol.isin,
       symbol_name: selectedSymbol.name,
-      side,
-      price,
-      quantity,
-    };
-  };
-
-  const updateRowDraft = (acc: Account, patch: Partial<AccountOrderOverride>) => {
-    const cur = getRowDraft(acc);
-    setDrafts((prev) => ({ ...prev, [acc.id]: { ...cur, ...patch } }));
+      side: chosenSide,
+      price: targetPrice,
+      quantity: computedQty,
+    });
+    // Clear the amount input after saving cleanly
+    setRowAmountsMt((prev) => ({ ...prev, [acc.id]: "" }));
   };
 
   const handleArm = async () => {
@@ -177,43 +221,25 @@ export const SniperDesk: React.FC<Props> = ({
   return (
     <div className="flex flex-col gap-5 pb-4">
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-        {/* Default Order Template */}
+        {/* Live Symbol Search & Reference Panel */}
         <section className="lg:col-span-6 glass-panel rounded-3xl p-5 flex flex-col gap-4">
           <div className="flex items-center justify-between gap-2">
             <div>
-              <h2 className="text-base font-bold">سفارش پیش‌فرض (قالب اصلی)</h2>
+              <h2 className="text-base font-bold">انتخاب نماد و قیمت زنده (TSETMC)</h2>
               <p className="text-xs text-[var(--text-muted)]">
-                برای اکانت‌هایی که سفارش اختصاصی ندارند اعمال می‌شود
+                جستجو از کل نمادهای بورس و فرابورس با ذخیره خودکار آفلاین
               </p>
             </div>
-            <div className="segmented-track">
-              <button
-                type="button"
-                onClick={() => {
-                  setSide("buy");
-                  if (selectedSymbol.high_allowed_price > 0) setPrice(selectedSymbol.high_allowed_price);
-                }}
-                className={`segmented-item flex items-center gap-1 ${
-                  side === "buy" ? "active !text-[var(--accent-emerald)]" : ""
-                }`}
-              >
-                <ArrowUpRight className="w-4 h-4" />
-                خرید
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setSide("sell");
-                  if (selectedSymbol.low_allowed_price > 0) setPrice(selectedSymbol.low_allowed_price);
-                }}
-                className={`segmented-item flex items-center gap-1 ${
-                  side === "sell" ? "active !text-[var(--accent-rose)]" : ""
-                }`}
-              >
-                <ArrowDownRight className="w-4 h-4" />
-                فروش
-              </button>
-            </div>
+            <button
+              type="button"
+              disabled={syncingSymbols}
+              onClick={handleSyncAllSymbols}
+              className="px-3 py-1.5 rounded-xl text-[11px] font-semibold glass-tile hover:border-[var(--accent-sky)] flex items-center gap-1.5"
+              title="دریافت کل لیست نمادهای بورس از TSETMC و ذخیره در حافظه محلی"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 text-[var(--accent-sky)] ${syncingSymbols ? "animate-spin" : ""}`} />
+              بروزرسانی کل نمادها
+            </button>
           </div>
 
           {/* Symbol Search */}
@@ -229,13 +255,13 @@ export const SniperDesk: React.FC<Props> = ({
                   setQuery(e.target.value);
                   setDropdownOpen(true);
                 }}
-                placeholder="جستجوی نماد (مثلاً: فولاد، فملی، خودرو...)"
+                placeholder="نام نماد را تایپ کنید (مثلاً: فولاد، شستا، فملی، اهرم...)"
                 className="glass-input w-full !pr-10"
               />
             </div>
 
             {dropdownOpen && results.length > 0 && (
-              <div className="absolute z-30 mt-2 w-full glass-strong rounded-2xl p-1.5 max-h-56 overflow-y-auto">
+              <div className="absolute z-30 mt-2 w-full glass-strong rounded-2xl p-1.5 max-h-60 overflow-y-auto">
                 {results.map((sym) => (
                   <button
                     key={sym.isin}
@@ -253,74 +279,107 @@ export const SniperDesk: React.FC<Props> = ({
               </div>
             )}
 
-            <div className="mt-2.5 grid grid-cols-3 gap-2">
+            {/* Live Price Limits Strip */}
+            <div className="mt-3 grid grid-cols-3 gap-2">
               <button
                 type="button"
-                onClick={() => setPrice(selectedSymbol.low_allowed_price)}
+                disabled={!selectedSymbol}
+                onClick={() => selectedSymbol && setPrice(selectedSymbol.low_allowed_price)}
                 className="glass-tile rounded-2xl px-3 py-2 text-right hover:border-[var(--accent-rose)]"
               >
-                <div className="text-[11px] text-[var(--text-muted)]">کف مجاز</div>
+                <div className="text-[11px] text-[var(--text-muted)]">کف مجاز روز (فروش)</div>
                 <div className="text-sm font-bold tabular text-[var(--accent-rose)]">
-                  {formatNum(selectedSymbol.low_allowed_price)}
+                  {loadingSymbol
+                    ? "..."
+                    : selectedSymbol
+                      ? formatNum(selectedSymbol.low_allowed_price)
+                      : "-"}
                 </div>
               </button>
               <div className="glass-tile rounded-2xl px-3 py-2 text-right">
-                <div className="text-[11px] text-[var(--text-muted)]">آخرین قیمت</div>
-                <div className="text-sm font-bold tabular">{formatNum(selectedSymbol.last_price)}</div>
+                <div className="text-[11px] text-[var(--text-muted)]">آخرین قیمت · حداکثر حجم</div>
+                <div className="text-sm font-bold tabular">
+                  {loadingSymbol
+                    ? "..."
+                    : selectedSymbol
+                      ? `${formatNum(selectedSymbol.last_price)}`
+                      : "-"}
+                </div>
+                {selectedSymbol && (
+                  <div className="text-[10px] text-[var(--text-muted)] tabular">
+                    حداکثر مجاز: {formatNum(selectedSymbol.max_buy_volume)}
+                  </div>
+                )}
               </div>
               <button
                 type="button"
-                onClick={() => setPrice(selectedSymbol.high_allowed_price)}
+                disabled={!selectedSymbol}
+                onClick={() => selectedSymbol && setPrice(selectedSymbol.high_allowed_price)}
                 className="glass-tile rounded-2xl px-3 py-2 text-right hover:border-[var(--accent-emerald)]"
               >
-                <div className="text-[11px] text-[var(--text-muted)]">سقف مجاز</div>
+                <div className="text-[11px] text-[var(--text-muted)]">سقف مجاز روز (خرید)</div>
                 <div className="text-sm font-bold tabular text-[var(--accent-emerald)]">
-                  {formatNum(selectedSymbol.high_allowed_price)}
+                  {loadingSymbol
+                    ? "..."
+                    : selectedSymbol
+                      ? formatNum(selectedSymbol.high_allowed_price)
+                      : "-"}
                 </div>
               </button>
             </div>
           </div>
 
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-3 gap-2.5 items-end">
             <div>
-              <label className="block text-xs text-[var(--text-secondary)] mb-1">قیمت (ریال)</label>
-              <input
-                type="number"
-                value={price}
-                onChange={(e) => setPrice(Math.max(0, Number(e.target.value)))}
-                className="glass-input w-full tabular font-semibold"
-              />
-            </div>
-            <div>
-              <label className="block text-xs text-[var(--text-secondary)] mb-1">تعداد سهم</label>
-              <input
-                type="number"
-                value={quantity}
-                onChange={(e) => setQuantity(Math.max(0, Number(e.target.value)))}
-                className="glass-input w-full tabular font-semibold"
-              />
-            </div>
-          </div>
-
-          <div className="flex flex-wrap items-center justify-between gap-2 glass-tile rounded-2xl px-3.5 py-2.5 text-xs">
-            <span>
-              ارزش کل: <strong className="tabular">{formatNum(price * quantity)} ریال</strong>
-            </span>
-            <div className="flex gap-1.5">
-              {[
-                { label: "۱۰M", val: 100_000_000 },
-                { label: "۵۰M", val: 500_000_000 },
-                { label: "۱۰۰M", val: 1_000_000_000 },
-              ].map((p) => (
+              <label className="block text-[11px] text-[var(--text-secondary)] mb-1">جهت پیش‌فرض</label>
+              <div className="segmented-track w-full grid grid-cols-2">
                 <button
-                  key={p.label}
                   type="button"
-                  onClick={() => price > 0 && setQuantity(Math.max(1, Math.floor(p.val / price)))}
-                  className="px-2 py-0.5 rounded-lg bg-[var(--glass-bg-subtle)] border border-[var(--glass-border)] hover:border-[var(--accent-emerald)]"
+                  onClick={() => {
+                    setSide("buy");
+                    if (selectedSymbol?.high_allowed_price) setPrice(selectedSymbol.high_allowed_price);
+                  }}
+                  className={`segmented-item text-xs !px-2 flex items-center justify-center gap-1 ${
+                    side === "buy" ? "active !text-[var(--accent-emerald)]" : ""
+                  }`}
                 >
-                  {p.label}
+                  <ArrowUpRight className="w-3.5 h-3.5" />
+                  خرید
                 </button>
-              ))}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSide("sell");
+                    if (selectedSymbol?.low_allowed_price) setPrice(selectedSymbol.low_allowed_price);
+                  }}
+                  className={`segmented-item text-xs !px-2 flex items-center justify-center gap-1 ${
+                    side === "sell" ? "active !text-[var(--accent-rose)]" : ""
+                  }`}
+                >
+                  <ArrowDownRight className="w-3.5 h-3.5" />
+                  فروش
+                </button>
+              </div>
+            </div>
+            <div>
+              <label className="block text-[11px] text-[var(--text-secondary)] mb-1">قیمت (ریال)</label>
+              <input
+                type="number"
+                value={price || ""}
+                onChange={(e) => setPrice(Math.max(0, Number(e.target.value)))}
+                placeholder="قیمت روز"
+                className="glass-input w-full tabular font-semibold text-xs"
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] text-[var(--text-secondary)] mb-1">تعداد سهم</label>
+              <input
+                type="number"
+                value={quantity || ""}
+                onChange={(e) => setQuantity(Math.max(0, Number(e.target.value)))}
+                placeholder="تعداد"
+                className="glass-input w-full tabular font-semibold text-xs"
+              />
             </div>
           </div>
         </section>
@@ -331,7 +390,7 @@ export const SniperDesk: React.FC<Props> = ({
             <div className="flex items-center justify-between">
               <h2 className="text-base font-bold flex items-center gap-2">
                 <Clock className="w-4 h-4 text-[var(--accent-emerald)]" />
-                زمان‌بند و رگبار Fire-and-Forget
+                زمان‌بند و ارسال رگباری
               </h2>
               <div className="flex gap-1.5">
                 <button
@@ -377,7 +436,7 @@ export const SniperDesk: React.FC<Props> = ({
             </div>
 
             <div className="grid grid-cols-4 gap-2.5">
-              <div>
+              <div title="فاصله بین هر موج ارسال رگباری (۱ تا ۱۰۰۰ میلی‌ثانیه)">
                 <label className="block text-[11px] text-[var(--text-muted)] mb-1">فاصله رگبار (ms)</label>
                 <input
                   type="number"
@@ -388,8 +447,8 @@ export const SniperDesk: React.FC<Props> = ({
                   className="glass-input w-full tabular text-xs"
                 />
               </div>
-              <div>
-                <label className="block text-[11px] text-[var(--text-muted)] mb-1">حداکثر موج</label>
+              <div title="حداکثر تعداد موج ارسال در بازه شروع تا پایان">
+                <label className="block text-[11px] text-[var(--text-muted)] mb-1">تعداد موج</label>
                 <input
                   type="number"
                   min={1}
@@ -399,8 +458,8 @@ export const SniperDesk: React.FC<Props> = ({
                   className="glass-input w-full tabular text-xs"
                 />
               </div>
-              <div>
-                <label className="block text-[11px] text-[var(--text-muted)] mb-1">جبران RTT</label>
+              <div title="جبران تاخیر شبکه؛ ربات این مقدار زودتر شلیک می‌کند تا دقیقاً سر ساعت به هسته برسد">
+                <label className="block text-[11px] text-[var(--text-muted)] mb-1">جبران RTT (ms)</label>
                 <input
                   type="number"
                   min={0}
@@ -410,8 +469,8 @@ export const SniperDesk: React.FC<Props> = ({
                   className="glass-input w-full tabular text-xs"
                 />
               </div>
-              <div>
-                <label className="block text-[11px] text-[var(--text-muted)] mb-1">استگر (ms)</label>
+              <div title="فاصله زمانی کوتاه بین ارسال اکانت‌های مختلف در یک موج (برای ارسال کاملاً هم‌زمان ۰ بگذارید)">
+                <label className="block text-[11px] text-[var(--text-muted)] mb-1">فاصله اکانت‌ها (ms)</label>
                 <input
                   type="number"
                   min={0}
@@ -501,7 +560,7 @@ export const SniperDesk: React.FC<Props> = ({
         </section>
       </div>
 
-      {/* Per-Account Dedicated Order Table right on Sniper Desk */}
+      {/* Per-Account Clean Empty-Until-Saved Order Table (Exact Client Mockup Workflow) */}
       <section className="glass-panel rounded-3xl overflow-hidden">
         <div className="p-4 border-b border-[var(--glass-border)] flex flex-wrap items-center justify-between gap-2">
           <div>
@@ -509,7 +568,7 @@ export const SniperDesk: React.FC<Props> = ({
               سفارش اختصاصی هر کاربر در صف امروز ({activeToday.length} اکانت)
             </h3>
             <p className="text-[11px] text-[var(--text-muted)]">
-              برای هر کاربر می‌توانید نماد، جهت، قیمت و حجم مختص به خودش را تنظیم و ذخیره کنید
+              نماد را در کادر بالا انتخاب کنید ← برای هر کاربر دلخواه «مبلغ به میلیون تومان» را بزنید (یا خالی بگذارید برای حداکثر تعداد مجاز) ← روی «ذخیره» بزنید تا قیمت و تعداد خودکار محاسبه و ثبت شود
             </p>
           </div>
           <button
@@ -538,39 +597,43 @@ export const SniperDesk: React.FC<Props> = ({
                   <th className="py-2.5 px-2">جهت</th>
                   <th className="py-2.5 px-2">قیمت (ریال)</th>
                   <th className="py-2.5 px-2">تعداد</th>
+                  <th className="py-2.5 px-2">مبلغ (میلیون تومان)</th>
                   <th className="py-2.5 px-4 text-left">ذخیره اختصاصی</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[var(--glass-border)]">
                 {activeToday.map((acc) => {
-                  const row = getRowDraft(acc);
-                  const isCustom = Boolean(acc.order_override);
+                  const ov = acc.order_override;
+                  const currentSide: OrderSide = rowSides[acc.id] ?? ov?.side ?? "buy";
                   return (
                     <tr key={acc.id} className="hover:bg-[var(--glass-bg-subtle)]">
                       <td className="py-2.5 px-4">
                         <div className="font-bold">{acc.title}</div>
-                        <span className={`inline-block mt-0.5 text-[10px] px-2 py-0.5 rounded-full font-semibold ${PANEL_META[acc.panel].badgeClass}`}>
+                        <span
+                          className={`inline-block mt-0.5 text-[10px] px-2 py-0.5 rounded-full font-semibold ${PANEL_META[acc.panel].badgeClass}`}
+                        >
                           {PANEL_META[acc.panel].label}
                         </span>
                       </td>
                       <td className="py-2.5 px-2">
-                        <input
-                          value={row.symbol_name}
-                          onChange={(e) => updateRowDraft(acc, { symbol_name: e.target.value })}
-                          className="glass-input !py-1.5 !px-2 text-xs w-24"
-                        />
+                        <div className="glass-input !py-1.5 !px-2.5 text-xs w-24 min-h-[30px] font-bold">
+                          {ov ? ov.symbol_name : ""}
+                        </div>
                       </td>
                       <td className="py-2.5 px-2">
-                        <input
-                          value={row.symbol_isin}
-                          onChange={(e) => updateRowDraft(acc, { symbol_isin: e.target.value })}
-                          className="glass-input !py-1.5 !px-2 text-xs tabular w-32"
-                        />
+                        <div className="glass-input !py-1.5 !px-2.5 text-xs tabular w-32 min-h-[30px] text-[var(--text-secondary)]">
+                          {ov ? ov.symbol_isin : ""}
+                        </div>
                       </td>
                       <td className="py-2.5 px-2">
                         <select
-                          value={row.side}
-                          onChange={(e) => updateRowDraft(acc, { side: e.target.value as OrderSide })}
+                          value={currentSide}
+                          onChange={(e) =>
+                            setRowSides((prev) => ({
+                              ...prev,
+                              [acc.id]: e.target.value as OrderSide,
+                            }))
+                          }
                           className="glass-input !py-1.5 !px-2 text-xs"
                         >
                           <option value="buy">خرید</option>
@@ -578,19 +641,26 @@ export const SniperDesk: React.FC<Props> = ({
                         </select>
                       </td>
                       <td className="py-2.5 px-2">
-                        <input
-                          type="number"
-                          value={row.price}
-                          onChange={(e) => updateRowDraft(acc, { price: Number(e.target.value) })}
-                          className="glass-input !py-1.5 !px-2 text-xs tabular w-24"
-                        />
+                        <div className="glass-input !py-1.5 !px-2.5 text-xs tabular w-24 min-h-[30px] font-semibold">
+                          {ov ? formatNum(ov.price) : ""}
+                        </div>
+                      </td>
+                      <td className="py-2.5 px-2">
+                        <div className="glass-input !py-1.5 !px-2.5 text-xs tabular w-24 min-h-[30px] font-semibold">
+                          {ov ? formatNum(ov.quantity) : ""}
+                        </div>
                       </td>
                       <td className="py-2.5 px-2">
                         <input
                           type="number"
-                          value={row.quantity}
-                          onChange={(e) => updateRowDraft(acc, { quantity: Number(e.target.value) })}
-                          className="glass-input !py-1.5 !px-2 text-xs tabular w-24"
+                          min={0}
+                          step="any"
+                          value={rowAmountsMt[acc.id] ?? ""}
+                          onChange={(e) =>
+                            setRowAmountsMt((prev) => ({ ...prev, [acc.id]: e.target.value }))
+                          }
+                          placeholder="مثلاً 50"
+                          className="glass-input !py-1.5 !px-2.5 text-xs tabular w-28 font-bold border-[var(--accent-emerald)]/40"
                         />
                       </td>
                       <td className="py-2.5 px-4">
@@ -598,29 +668,22 @@ export const SniperDesk: React.FC<Props> = ({
                           <button
                             type="button"
                             disabled={busy}
-                            onClick={() => onSaveAccountOverride(acc.id, row)}
-                            className="px-2.5 py-1.5 rounded-xl text-[11px] font-bold bg-[var(--accent-emerald-soft)] text-[var(--accent-emerald)] flex items-center gap-1"
-                            title="ثبت سفارش اختصاصی برای این کاربر"
+                            onClick={() => handleSaveRow(acc)}
+                            className="px-3 py-1.5 rounded-xl text-[11px] font-bold bg-[var(--accent-emerald-soft)] text-[var(--accent-emerald)] hover:brightness-110 flex items-center gap-1"
+                            title="محاسبه خودکار قیمت مجاز و تعداد سهم از روی مبلغ (یا حداکثر مجاز در صورت خالی بودن)"
                           >
                             <Save className="w-3.5 h-3.5" />
                             ذخیره
                           </button>
-                          {isCustom && (
+                          {ov && (
                             <button
                               type="button"
                               disabled={busy}
-                              onClick={() => {
-                                setDrafts((prev) => {
-                                  const next = { ...prev };
-                                  delete next[acc.id];
-                                  return next;
-                                });
-                                onSaveAccountOverride(acc.id, null);
-                              }}
-                              className="p-1.5 rounded-xl glass-tile hover:border-[var(--accent-amber)]"
-                              title="بازگشت به قالب اصلی"
+                              onClick={() => onSaveAccountOverride(acc.id, null)}
+                              className="p-1.5 rounded-xl glass-tile hover:border-[var(--accent-rose)]"
+                              title="پاک کردن سفارش این کاربر"
                             >
-                              <RotateCcw className="w-3.5 h-3.5 text-[var(--accent-amber)]" />
+                              <Trash2 className="w-3.5 h-3.5 text-[var(--accent-rose)]" />
                             </button>
                           )}
                         </div>

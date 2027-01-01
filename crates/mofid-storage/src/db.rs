@@ -1,7 +1,7 @@
 use chrono::{DateTime, Utc};
 use mofid_core::{
     decrypt_secret, encrypt_secret, hash_password, verify_password, Account, AccountOrderOverride,
-    AppSettings, MofidPanel, OrderResult, OrderSide, PanelWarmupConfig,
+    AppSettings, MofidPanel, OrderResult, OrderSide, PanelWarmupConfig, SymbolInfo,
 };
 use rusqlite::{params, Connection, OptionalExtension};
 use std::path::Path;
@@ -80,6 +80,21 @@ impl VaultDb {
             CREATE TABLE IF NOT EXISTS kv_store (
                 k TEXT PRIMARY KEY,
                 v TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS symbols_cache (
+                isin TEXT PRIMARY KEY,
+                ins_code TEXT,
+                name TEXT NOT NULL,
+                title TEXT NOT NULL,
+                low_allowed_price INTEGER NOT NULL DEFAULT 0,
+                high_allowed_price INTEGER NOT NULL DEFAULT 0,
+                last_price INTEGER NOT NULL DEFAULT 0,
+                min_buy_volume INTEGER NOT NULL DEFAULT 1,
+                max_buy_volume INTEGER NOT NULL DEFAULT 100000,
+                state_code TEXT NOT NULL DEFAULT 'مجاز',
+                source TEXT NOT NULL DEFAULT 'cache',
+                updated_at TEXT NOT NULL
             );
             "#,
         )?;
@@ -536,6 +551,125 @@ impl VaultDb {
             Some(stored) => Ok(verify_password(password.trim(), &stored)),
             None => Ok(true),
         }
+    }
+
+    pub fn upsert_symbols_cache(&self, list: &[SymbolInfo]) -> Result<usize, StorageError> {
+        if list.is_empty() {
+            return Ok(0);
+        }
+        let mut guard = self.conn.lock().unwrap();
+        let tx = guard.transaction()?;
+        let now = Utc::now().to_rfc3339();
+        let mut count = 0usize;
+        {
+            let mut stmt = tx.prepare(
+                "INSERT INTO symbols_cache (
+                    isin, ins_code, name, title, low_allowed_price, high_allowed_price,
+                    last_price, min_buy_volume, max_buy_volume, state_code, source, updated_at
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+                 ON CONFLICT(isin) DO UPDATE SET
+                    ins_code = COALESCE(excluded.ins_code, symbols_cache.ins_code),
+                    name = excluded.name,
+                    title = CASE WHEN excluded.title != '' THEN excluded.title ELSE symbols_cache.title END,
+                    low_allowed_price = CASE WHEN excluded.low_allowed_price > 0 THEN excluded.low_allowed_price ELSE symbols_cache.low_allowed_price END,
+                    high_allowed_price = CASE WHEN excluded.high_allowed_price > 0 THEN excluded.high_allowed_price ELSE symbols_cache.high_allowed_price END,
+                    last_price = CASE WHEN excluded.last_price > 0 THEN excluded.last_price ELSE symbols_cache.last_price END,
+                    min_buy_volume = CASE WHEN excluded.min_buy_volume > 0 THEN excluded.min_buy_volume ELSE symbols_cache.min_buy_volume END,
+                    max_buy_volume = CASE WHEN excluded.max_buy_volume > 0 THEN excluded.max_buy_volume ELSE symbols_cache.max_buy_volume END,
+                    state_code = excluded.state_code,
+                    source = excluded.source,
+                    updated_at = excluded.updated_at",
+            )?;
+            for s in list {
+                stmt.execute(params![
+                    s.isin,
+                    s.ins_code,
+                    s.name,
+                    s.title,
+                    s.low_allowed_price,
+                    s.high_allowed_price,
+                    s.last_price,
+                    s.min_buy_volume,
+                    s.max_buy_volume,
+                    s.state_code,
+                    s.source,
+                    &now,
+                ])?;
+                count += 1;
+            }
+        }
+        tx.commit()?;
+        Ok(count)
+    }
+
+    pub fn search_symbols_cache(&self, query: &str, limit: usize) -> Result<Vec<SymbolInfo>, StorageError> {
+        let guard = self.conn.lock().unwrap();
+        let norm = query.replace('ي', "ی").replace('ك', "ک").trim().to_string();
+        let pattern = format!("%{norm}%");
+        let mut stmt = guard.prepare(
+            "SELECT isin, ins_code, name, title, low_allowed_price, high_allowed_price,
+                    last_price, min_buy_volume, max_buy_volume, state_code, source
+             FROM symbols_cache
+             WHERE (?1 = '' OR name LIKE ?2 OR title LIKE ?2 OR isin LIKE ?2)
+             ORDER BY CASE WHEN name = ?1 THEN 0 WHEN name LIKE ?3 THEN 1 ELSE 2 END, last_price DESC
+             LIMIT ?4",
+        )?;
+        let prefix = format!("{norm}%");
+        let rows = stmt.query_map(params![norm, pattern, prefix, limit as i64], |r| {
+            Ok(SymbolInfo {
+                isin: r.get(0)?,
+                ins_code: r.get(1)?,
+                name: r.get(2)?,
+                title: r.get(3)?,
+                low_allowed_price: r.get(4)?,
+                high_allowed_price: r.get(5)?,
+                last_price: r.get(6)?,
+                min_buy_volume: r.get(7)?,
+                max_buy_volume: r.get(8)?,
+                state_code: r.get(9)?,
+                source: r.get(10)?,
+            })
+        })?;
+        let mut out = Vec::new();
+        for item in rows {
+            out.push(item?);
+        }
+        Ok(out)
+    }
+
+    pub fn get_symbol_cache(&self, isin: &str) -> Result<Option<SymbolInfo>, StorageError> {
+        let guard = self.conn.lock().unwrap();
+        guard
+            .query_row(
+                "SELECT isin, ins_code, name, title, low_allowed_price, high_allowed_price,
+                        last_price, min_buy_volume, max_buy_volume, state_code, source
+                 FROM symbols_cache WHERE isin = ?1 OR ins_code = ?1 LIMIT 1",
+                params![isin],
+                |r| {
+                    Ok(SymbolInfo {
+                        isin: r.get(0)?,
+                        ins_code: r.get(1)?,
+                        name: r.get(2)?,
+                        title: r.get(3)?,
+                        low_allowed_price: r.get(4)?,
+                        high_allowed_price: r.get(5)?,
+                        last_price: r.get(6)?,
+                        min_buy_volume: r.get(7)?,
+                        max_buy_volume: r.get(8)?,
+                        state_code: r.get(9)?,
+                        source: r.get(10)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(StorageError::from)
+    }
+
+    pub fn count_symbols_cache(&self) -> usize {
+        let guard = self.conn.lock().unwrap();
+        guard
+            .query_row("SELECT COUNT(*) FROM symbols_cache", [], |r| r.get::<_, i64>(0))
+            .unwrap_or(0) as usize
     }
 }
 

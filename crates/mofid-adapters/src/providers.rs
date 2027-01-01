@@ -622,6 +622,7 @@ impl MofidPanelCore {
                     if high > 0 || low > 0 {
                         return Some(SymbolInfo {
                             isin: isin.to_string(),
+                            ins_code: None,
                             name: d
                                 .get("symbol")
                                 .or_else(|| d.get("lVal18AFC"))
@@ -864,6 +865,7 @@ fn parse_mofid_symbol_search(val: &Value) -> Vec<SymbolInfo> {
                 .to_string();
             Some(SymbolInfo {
                 isin,
+                ins_code: None,
                 name,
                 title,
                 low_allowed_price: it.get("lowAllowedPrice").and_then(Value::as_i64).unwrap_or(0),
@@ -903,6 +905,7 @@ fn builtin_tse_catalog() -> Vec<SymbolInfo> {
     vec![
         SymbolInfo {
             isin: "IRO1FOLD0001".into(),
+            ins_code: Some("46348559193224090".into()),
             name: "فولاد".into(),
             title: "فولاد مبارکه اصفهان".into(),
             low_allowed_price: 4_820,
@@ -915,6 +918,7 @@ fn builtin_tse_catalog() -> Vec<SymbolInfo> {
         },
         SymbolInfo {
             isin: "IRO1MSMI0001".into(),
+            ins_code: Some("35425587644337450".into()),
             name: "فملی".into(),
             title: "ملی صنایع مس ایران".into(),
             low_allowed_price: 7_450,
@@ -927,6 +931,7 @@ fn builtin_tse_catalog() -> Vec<SymbolInfo> {
         },
         SymbolInfo {
             isin: "IRO1IKCO0001".into(),
+            ins_code: Some("65883838195688438".into()),
             name: "خودرو".into(),
             title: "ایران خودرو".into(),
             low_allowed_price: 2_610,
@@ -939,6 +944,7 @@ fn builtin_tse_catalog() -> Vec<SymbolInfo> {
         },
         SymbolInfo {
             isin: "IRO1SIPA0001".into(),
+            ins_code: Some("44891482026867833".into()),
             name: "خساپا".into(),
             title: "سایپا".into(),
             low_allowed_price: 2_380,
@@ -951,6 +957,7 @@ fn builtin_tse_catalog() -> Vec<SymbolInfo> {
         },
         SymbolInfo {
             isin: "IRO1BMLT0001".into(),
+            ins_code: Some("778253364357513".into()),
             name: "وبملت".into(),
             title: "بانک ملت".into(),
             low_allowed_price: 3_950,
@@ -963,6 +970,7 @@ fn builtin_tse_catalog() -> Vec<SymbolInfo> {
         },
         SymbolInfo {
             isin: "IRO1PNES0001".into(),
+            ins_code: Some("7745894403636165".into()),
             name: "شپنا".into(),
             title: "پالایش نفت اصفهان".into(),
             low_allowed_price: 6_180,
@@ -975,6 +983,7 @@ fn builtin_tse_catalog() -> Vec<SymbolInfo> {
         },
         SymbolInfo {
             isin: "IRO1PBAZ0001".into(),
+            ins_code: Some("53449700212786324".into()),
             name: "شبندر".into(),
             title: "پالایش نفت بندرعباس".into(),
             low_allowed_price: 8_820,
@@ -987,6 +996,7 @@ fn builtin_tse_catalog() -> Vec<SymbolInfo> {
         },
         SymbolInfo {
             isin: "IRO1TAMN0001".into(),
+            ins_code: Some("2400322364771558".into()),
             name: "شستا".into(),
             title: "سرمایه‌گذاری تامین اجتماعی".into(),
             low_allowed_price: 1_510,

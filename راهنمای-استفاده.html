@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="fa" dir="rtl">
+<head>
+  <meta charset="utf-8" />
+  <title>راهنمای استفاده از مفید اسنایپر v2.1</title>
+  <style>
+    body { font-family: Tahoma, "Segoe UI", sans-serif; background: #0b1120; color: #e2e8f0; margin: 0; padding: 32px; line-height: 1.9; }
+    .wrap { max-width: 860px; margin: 0 auto; background: #111c33; border: 1px solid #243452; border-radius: 20px; padding: 32px; }
+    h1 { color: #34d399; margin-top: 0; font-size: 22px; }
+    h2 { color: #38bdf8; font-size: 16px; border-bottom: 1px solid #1e2d4a; padding-bottom: 6px; margin-top: 26px; }
+    code { background: #0b1120; color: #fbbf24; padding: 2px 7px; border-radius: 6px; font-family: Consolas, monospace; direction: ltr; display: inline-block; }
+    .box { background: #0e172a; border: 1px solid #22324f; border-radius: 12px; padding: 14px 18px; margin: 12px 0; }
+    ul { padding-right: 20px; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <h1>راهنمای ساده استفاده از مفید اسنایپر (نسخه ۲.۱)</h1>
+    <p>این فایل راهنما مستقیم در مرورگر باز می‌شود (بدون نیاز به هیچ برنامه اضافه). همچنین داخل خود برنامه در تب <strong>«۵. راهنما و اصطلاحات»</strong> هم همیشه در دسترس است.</p>
+
+    <h2>۱. شروع سریع روی سرور ویندوزی (VPS)</h2>
+    <div class="box">
+      فایل <code>mofid-sniper.exe</code> را اجرا کنید. هیچ نیازی به WebView2، پایتون یا DLL نیست. مرورگر شما خودکار روی <code>http://127.0.0.1:8787</code> باز می‌شود.
+    </div>
+
+    <h2>۲. تب اول: اکانت‌ها و ورود</h2>
+    <ul>
+      <li>روی <strong>«افزودن اکانت»</strong> بزنید و نام کاربری، رمز عبور، اولویت ارسال و پنل (ایزی‌تریدر، مفید آنلاین یا همراه پلاس) را ثبت کنید.</li>
+      <li>دکمه <strong>«ورود»</strong> (یا ورود همه) را بزنید تا ربات مستقیم لاگین کند و توکن ۶ ساعته را رمزنگاری ذخیره نماید.</li>
+      <li>با کلیدهای <strong>صف امروز</strong> و <strong>صف فردا</strong> مشخص کنید کدام کاربران در ارسال امروز باشند.</li>
+    </ul>
+
+    <h2>۳. تب دوم: میز کار، جستجوی کل نمادها و مبلغ به میلیون تومان</h2>
+    <ul>
+      <li>در بالای صفحه، نام هر نماد بورس یا فرابورس (مثلاً <code>فولاد</code> یا <code>شستا</code>) را تایپ کنید. اطلاعات زنده (کف مجاز، سقف مجاز، آخرین قیمت و حداکثر حجم مجاز) مستقیم از <strong>TSETMC</strong> دریافت و در حافظه محلی ذخیره می‌شود.</li>
+      <li>در جدول پایین صفحه، ردیف همه کاربران در ابتدا <strong>خالی و تمیز</strong> است.</li>
+      <li>جلوی هر کاربر، <strong>مبلغ به میلیون تومان</strong> (مثلاً <code>50</code> برای ۵۰ میلیون تومان) را وارد کرده و روی <strong>«ذخیره»</strong> بزنید؛ ربات خودکار قیمت را روی سقف مجاز (برای خرید) یا کف مجاز (برای فروش) قرار داده و تعداد سهم دقیق را محاسبه و ثبت می‌کند.</li>
+      <li>اگر مبلغ را <strong>خالی بگذارید</strong> و روی «ذخیره» بزنید، خودکار <strong>حداکثر تعداد مجاز روز</strong> برای آن نماد ثبت می‌شود.</li>
+    </ul>
+
+    <h2>۴. توضیح اصطلاحات زمان‌بند و گرم‌کن</h2>
+    <ul>
+      <li><strong>فاصله رگبار (ms):</strong> فاصله بین هر موج ارسال رگباری (۱ تا ۱۰۰۰ میلی‌ثانیه) بدون منتظر ماندن برای پاسخ موج قبلی.</li>
+      <li><strong>فاصله اکانت‌ها (ms) [قبلاً استگر]:</strong> فاصله زمانی بین ارسال اکانت‌های مختلف در یک موج. برای ارسال کاملاً هم‌زمان همه اکانت‌ها روی <code>0</code> بگذارید.</li>
+      <li><strong>جبران RTT (ms):</strong> اگر پینگ سرور شما تا مفید ۲۰ms است، با گذاشتن <code>10</code> ربات ۱۰ میلی‌ثانیه زودتر شلیک می‌کند تا دقیقاً سر ساعت به هسته معاملات برسد.</li>
+      <li><strong>گرم‌کن اختصاصی (OPTIONS):</strong> در تب «گرم‌کن و امنیت» هر ۳ پنل گرم‌کن جدا دارند. دکمه «تست این پنل» حتی در روز تعطیل هم پینگ واقعی (RTT) و نرخ پاسخ شبکه (%) را به شما نشان می‌دهد.</li>
+    </ul>
+  </div>
+</body>
+</html>
